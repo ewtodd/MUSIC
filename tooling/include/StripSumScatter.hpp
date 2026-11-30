@@ -110,6 +110,9 @@ struct TagThresholds {
   /// absolute strip index held as a double so the variation can shift it
   /// like the rest.
   Double_t cross_min_strip = 0.0;
+  /// The level the trace may not fall below before cross_min_strip, in
+  /// sigma above the beam mean; 0 nominally, moved only by the variation.
+  Double_t cross_nsigma = 0.0;
   Double_t cliff_max = 0.0;
 };
 
@@ -305,6 +308,11 @@ struct SingleRunFillResult {
   /// The per-strip denominator under each variant, indexed the same way: a
   /// variant of the beam selection moves it as well as the tagged count.
   std::vector<std::vector<Long64_t>> normed_var;
+  /// Events tagged at a strip under the variant but not nominally there,
+  /// indexed the same way: with lost_var, the change's statistical part.
+  std::vector<std::vector<Long64_t>> gained_var;
+  /// Events tagged at a strip nominally but not under the variant.
+  std::vector<std::vector<Long64_t>> lost_var;
   /// Sequential per-condition counts, `[ReacIndex(reac) * kNTAGCUTS + cut]`,
   /// for the tag-cut report. `kTAG_PASS` entries equal `tagged`.
   std::vector<Long64_t> cut_counts;
@@ -461,6 +469,8 @@ private:
   /// section's cut-variation systematic.
   std::vector<std::vector<Long64_t>> m_taggedVar;
   std::vector<std::vector<Long64_t>> m_normedVar;
+  std::vector<std::vector<Long64_t>> m_gainedVar;
+  std::vector<std::vector<Long64_t>> m_lostVar;
   std::vector<TString> m_variantNames;
   // Per-condition tag counts from the last fill, for the cut report; not
   // cached, so a cache load leaves them empty and writes no report.
@@ -610,12 +620,14 @@ private:
       const std::vector<Bool_t> &varies_event, Bool_t nom_event,
       std::vector<Bool_t> &var_event);
   /// The variant tagging: each kept variant re-resolves the tag under its
-  /// own thresholds into the per-variant tagged and normed counts.
+  /// own thresholds into the per-variant tagged and normed counts, and
+  /// counts against `won_nom` (the nominal tag, -1 for none) the tags it
+  /// gains and loses.
   static void TagUnderVariants(
       const EnergyView &ev, Double_t step_z, Int_t kReacMin, Int_t kReacMax,
       const std::vector<std::pair<TString, TagThresholds>> &variants,
-      const std::vector<Bool_t> &var_event, std::vector<Bool_t> &pass,
-      SingleRunFillResult &res);
+      const std::vector<Bool_t> &var_event, Int_t won_nom,
+      std::vector<Bool_t> &pass, SingleRunFillResult &res);
   /// The nominal tagging: the per-strip reasons and cut counts, the tag,
   /// the scatter fill and the normed-at counts; returns the tagged strip
   /// or -1 and sets the bit of the mask.

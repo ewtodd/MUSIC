@@ -159,9 +159,22 @@ struct StripSumScatterConfig {
   /// condition, the larger change of tagged / denominator under the two
   /// shifts and adds them in quadrature, with the gas-pressure uncertainty
   /// (GAS_PRESSURE_TORR_ERR). The counts travel with the cache.
+  ///
+  /// With CUT_VARIATION_MEAN_STEP or CUT_VARIATION_WIDTH_STEP above 0, the
+  /// step is instead where the threshold itself is uncertain: a threshold
+  /// at mean + n sigma moves by sqrt(k a^2 + n^2 b^2) sigma, with a the
+  /// run-to-run spread of the beam mean in sigma, b the fractional spread
+  /// of the width, and k the number of strip means the condition compares
+  /// (2 for the jump and the step cuts). The beam-crossing level (the mean,
+  /// n = 0) moves by a instead of the crossing strip by one. The fill
+  /// prints the measured a and b for every run against the reference run.
+  /// Either way, the cross section subtracts from each change its own
+  /// statistical part, the events the variant tags or untags (Barlow).
   Bool_t CUT_VARIATION;
   Double_t CUT_VARIATION_NSIGMA_STEP;
   Double_t CUT_VARIATION_CLIFF_STEP;
+  Double_t CUT_VARIATION_MEAN_STEP;  ///< a above, in sigma; 0 = flat step.
+  Double_t CUT_VARIATION_WIDTH_STEP; ///< b above, a fraction; 0 = flat step.
 
   /// Normalize the partial dE sum on y axis by the event's own mean deposit
   /// over strips 1 .. reac-1, so per-event beam

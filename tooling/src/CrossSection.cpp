@@ -324,6 +324,9 @@ Double_t CrossSection::GasPressureSys(Double_t sigma) const {
 
 // The cut-variation systematic: per threshold the larger change of the
 // count under its up and down shift, in quadrature; `detail` lists them.
+// Each change first loses its statistical part (Barlow, hep-ex/0207026):
+// the events the shift tags or untags are independent, so their number is
+// the change's variance, and only the excess over it is systematic.
 Double_t CrossSection::CutVariation(Int_t reac, Double_t per_count,
                                     TString &detail) const {
   detail = "";
@@ -355,11 +358,29 @@ Double_t CrossSection::CutVariation(Int_t reac, Double_t per_count,
     const Double_t denom = dv_ok && d_v > 0 ? Double_t(d_v) : Double_t(d_nom);
     const TString base = tok(0, tok.Length() - 1);
     const Double_t ds = Double_t(n_v) / denom * per_count - s_nom;
-    const Double_t d = std::fabs(ds);
+    // A cache without the gained and lost counts keeps the whole change.
+    Bool_t g_ok = kTRUE, l_ok = kTRUE;
+    const Long64_t gained =
+        ReadCount(*cache_, Form("n_gained_r%d_%s", reac, tok.Data()), g_ok);
+    const Long64_t lost =
+        ReadCount(*cache_, Form("n_lost_r%d_%s", reac, tok.Data()), l_ok);
+    // Shared, gained and lost events are independent; with the denominators
+    // exact, the change's variance follows from the three counts.
+    Double_t ds_stat = 0.0;
+    if (g_ok && l_ok) {
+      const Double_t shared = TMath::Max(0.0, Double_t(n_nom - lost));
+      const Double_t dn = Double_t(d_nom);
+      const Double_t dd = 1.0 / denom - 1.0 / dn;
+      ds_stat = std::sqrt(shared * dd * dd + Double_t(gained) / denom / denom +
+                          Double_t(lost) / dn / dn) *
+                per_count;
+    }
+    const Double_t d = std::sqrt(TMath::Max(0.0, ds * ds - ds_stat * ds_stat));
     if (d > worst[base])
       worst[base] = d;
-    sides[base] += Form("%s%s %+.1f", sides[base].IsNull() ? "" : ", ",
-                        tok.EndsWith("+") ? "up" : "down", ds);
+    sides[base] +=
+        Form("%s%s %+.2f stat %.2f", sides[base].IsNull() ? "" : ", ",
+             tok.EndsWith("+") ? "up" : "down", ds, ds_stat);
   }
   Double_t var2 = 0.0;
   for (std::map<TString, Double_t>::const_iterator it = worst.begin();

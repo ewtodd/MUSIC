@@ -139,7 +139,16 @@ StripSumScatter::ThresholdVariants() {
   if (!C.CUT_VARIATION)
     return out;
   const TagThresholds nom = NominalThresholds();
-  const Double_t ds = C.CUT_VARIATION_NSIGMA_STEP;
+  // The step: flat NSIGMA_STEP, or where the threshold is uncertain from the
+  // beam reference's run-to-run drift (see CUT_VARIATION_MEAN_STEP).
+  const Double_t a = C.CUT_VARIATION_MEAN_STEP;
+  const Double_t b = C.CUT_VARIATION_WIDTH_STEP;
+  const Bool_t calib = a > 0.0 || b > 0.0;
+  // n: the threshold in sigma; k: how many strip means the condition compares.
+  auto step = [&](Double_t n, Double_t k) {
+    return calib ? TMath::Sqrt(k * a * a + n * n * b * b)
+                 : C.CUT_VARIATION_NSIGMA_STEP;
+  };
   // One threshold at a time, up and down; only the conditions that are on.
   // The sign convention is the threshold's own: "+" is the larger value.
   struct Var {
@@ -149,33 +158,42 @@ StripSumScatter::ThresholdVariants() {
     Double_t step;
     Bool_t any_sign; // the threshold stays meaningful at or below zero
   };
+  const Bool_t cross_on = nom.cross_min_strip > 0.0;
   const Var vars[] = {
       // The beam selection: the event-level cuts every count and denominator
       // pass through.
-      {"gate", &TagThresholds::gate_nsigma, nom.gate_nsigma > 0.0, ds, kFALSE},
-      {"pileup", &TagThresholds::pileup_nsigma, nom.pileup_nsigma > 0.0, ds,
+      {"gate", &TagThresholds::gate_nsigma, nom.gate_nsigma > 0.0,
+       step(nom.gate_nsigma, 1), kFALSE},
+      {"pileup", &TagThresholds::pileup_nsigma, nom.pileup_nsigma > 0.0,
+       step(nom.pileup_nsigma, 1), kFALSE},
+      {"noise", &TagThresholds::noise_nsigma, nom.noise_nsigma > 0.0,
+       step(nom.noise_nsigma, 1), kFALSE},
+      {"upstream", &TagThresholds::upstream_nsigma, nom.require_upstream,
+       step(nom.upstream_nsigma, 1), kFALSE},
+      // The jump and the step cuts compare two strips' means.
+      {"jump", &TagThresholds::jump_nsigma, kTRUE, step(nom.jump_nsigma, 2),
        kFALSE},
-      {"noise", &TagThresholds::noise_nsigma, nom.noise_nsigma > 0.0, ds,
-       kFALSE},
-      {"upstream", &TagThresholds::upstream_nsigma, nom.require_upstream, ds,
-       kFALSE},
-      {"jump", &TagThresholds::jump_nsigma, kTRUE, ds, kFALSE},
-      {"smooth", &TagThresholds::smooth_nsigma, nom.smooth_nsigma > 0.0, ds,
-       kFALSE},
+      {"smooth", &TagThresholds::smooth_nsigma, nom.smooth_nsigma > 0.0,
+       step(nom.smooth_nsigma, 2), kFALSE},
       {"tailrise", &TagThresholds::tail_rise_nsigma,
-       nom.tail_rise_nsigma > 0.0 && nom.tail_fall_from_strip > 0, ds, kFALSE},
+       nom.tail_rise_nsigma > 0.0 && nom.tail_fall_from_strip > 0,
+       step(nom.tail_rise_nsigma, 2), kFALSE},
       {"return", &TagThresholds::tail_return_nsigma,
-       nom.tail_rerise_nsigma > 0.0, ds, kFALSE},
+       nom.tail_rerise_nsigma > 0.0, step(nom.tail_return_nsigma, 1), kFALSE},
       {"rerise", &TagThresholds::tail_rerise_nsigma,
-       nom.tail_rerise_nsigma > 0.0, ds, kFALSE},
+       nom.tail_rerise_nsigma > 0.0, step(nom.tail_rerise_nsigma, 1), kFALSE},
       {"post", &TagThresholds::post_above_nsigma,
-       nom.post_above_nsigma > 0.0 && nom.post_above_strips > 0, ds, kFALSE},
+       nom.post_above_nsigma > 0.0 && nom.post_above_strips > 0,
+       step(nom.post_above_nsigma, 1), kFALSE},
       // The end strip is always tested; its threshold, mean - n sigma, is
       // meaningful for any n, so the shift is never skipped.
-      {"end", &TagThresholds::end_strip_nsigma, kTRUE, ds, kTRUE},
-      // A count: the variation is one strip either way (never down to off).
-      {"cross", &TagThresholds::cross_min_strip, nom.cross_min_strip > 0.0, 1.0,
-       kFALSE},
+      {"end", &TagThresholds::end_strip_nsigma, kTRUE,
+       step(nom.end_strip_nsigma, 1), kTRUE},
+      // Flat: the crossing strip moves by one (never down to off). From the
+      // drift: the level it may not fall below (the mean) moves by a.
+      {"cross",
+       calib ? &TagThresholds::cross_nsigma : &TagThresholds::cross_min_strip,
+       cross_on, calib ? step(0.0, 1) : 1.0, calib},
       {"cliff", &TagThresholds::cliff_max, nom.cliff_max > 0.0,
        C.CUT_VARIATION_CLIFF_STEP, kFALSE},
   };
@@ -304,7 +322,8 @@ Bool_t StripSumScatter::Condition(TagCut c, const EnergyView &ev, Int_t reac,
     // strip cross_min_strip (an absolute strip); the window is reac+1..S.
     const Int_t upto = TMath::Min(Int_t(T.cross_min_strip + 0.5), kLast);
     for (Int_t s = reac + 1; s <= upto; s++)
-      if (StripSigma(s) > 0.0 && ev.Total(s) < StripMean(s))
+      if (StripSigma(s) > 0.0 &&
+          ev.Total(s) < StripMean(s) + T.cross_nsigma * StripSigma(s))
         return kFALSE;
     return kTRUE;
   }
@@ -545,11 +564,20 @@ std::vector<SelectionStep> StripSumScatter::DescribeSelection() {
       kTRUE, -1, -1);
   if (C.AN_REGION_MODE == StripSumScatterConfig::AN_REGION_ALL_TAGGED) {
     TString sys = "no cut variation";
-    if (C.CUT_VARIATION)
+    if (C.CUT_VARIATION &&
+        (C.CUT_VARIATION_MEAN_STEP > 0.0 || C.CUT_VARIATION_WIDTH_STEP > 0.0))
+      sys = Form("systematic: each beam-selection and identification "
+                 "threshold at n σ shifted by its uncertainty from the beam "
+                 "drift, √(k·%.2f² + n²·%.2f²) σ (cliff ±%.2f), one at a "
+                 "time, the change less its statistical part, largest per "
+                 "condition in quadrature, with the gas pressure uncertainty",
+                 C.CUT_VARIATION_MEAN_STEP, C.CUT_VARIATION_WIDTH_STEP,
+                 C.CUT_VARIATION_CLIFF_STEP);
+    else if (C.CUT_VARIATION)
       sys = Form("systematic: each beam-selection and identification "
                  "condition shifted ±%.1f σ (cliff ±%.2f), one at a time, "
-                 "largest change of σ per condition in quadrature, with the "
-                 "gas pressure uncertainty",
+                 "the change less its statistical part, largest per "
+                 "condition in quadrature, with the gas pressure uncertainty",
                  C.CUT_VARIATION_NSIGMA_STEP, C.CUT_VARIATION_CLIFF_STEP);
     AddSelectionStep(
         out, SelectionStep::kOUTCOME, "xs", "cross section, all tagged",
@@ -1366,8 +1394,9 @@ TString StripSumScatter::BuildFingerprint(const FileSet::GateGroups &groups) {
               C.POST_CROSS_MIN_STRIP, C.TAIL_CLIFF_MAX_FRACTION);
     // The variation steps: the variant counts in the cache depend on them.
     if (C.CUT_VARIATION)
-      s += Form(" var[%.2fsig,%.2f]", C.CUT_VARIATION_NSIGMA_STEP,
-                C.CUT_VARIATION_CLIFF_STEP);
+      s += Form(" var[%.2fsig,%.2f,a%.3f,b%.3f,flips]",
+                C.CUT_VARIATION_NSIGMA_STEP, C.CUT_VARIATION_CLIFF_STEP,
+                C.CUT_VARIATION_MEAN_STEP, C.CUT_VARIATION_WIDTH_STEP);
     s += " beam[";
     for (Int_t strip = 1; strip <= 17; strip++)
       s += Form("%s%.4f/%.4f", strip == 1 ? "" : ",", StripMean(strip),
@@ -2207,6 +2236,8 @@ Bool_t StripSumScatter::TryLoadCache(const TString &cacheName,
   m_variantNames.clear();
   m_taggedVar.clear();
   m_normedVar.clear();
+  m_gainedVar.clear();
+  m_lostVar.clear();
   if (TNamed *vn = dynamic_cast<TNamed *>(cf->Get("cut_variants"))) {
     TString names = vn->GetTitle();
     Int_t from = 0;
@@ -2216,7 +2247,8 @@ Bool_t StripSumScatter::TryLoadCache(const TString &cacheName,
         continue;
       m_variantNames.push_back(tok);
       std::vector<Long64_t> counts(m_tagged.size(), 0),
-          normed(m_tagged.size(), 0);
+          normed(m_tagged.size(), 0), gained(m_tagged.size(), 0),
+          lost(m_tagged.size(), 0);
       for (Int_t reac = kReacMin; reac <= kReacMax; reac++) {
         if (TParameter<Long64_t> *p = dynamic_cast<TParameter<Long64_t> *>(
                 cf->Get(Form("n_tagged_r%d_%s", reac, tok.Data()))))
@@ -2224,9 +2256,17 @@ Bool_t StripSumScatter::TryLoadCache(const TString &cacheName,
         if (TParameter<Long64_t> *p = dynamic_cast<TParameter<Long64_t> *>(
                 cf->Get(Form("n_normed_r%d_%s", reac, tok.Data()))))
           normed[ReacIndex(reac)] = p->GetVal();
+        if (TParameter<Long64_t> *p = dynamic_cast<TParameter<Long64_t> *>(
+                cf->Get(Form("n_gained_r%d_%s", reac, tok.Data()))))
+          gained[ReacIndex(reac)] = p->GetVal();
+        if (TParameter<Long64_t> *p = dynamic_cast<TParameter<Long64_t> *>(
+                cf->Get(Form("n_lost_r%d_%s", reac, tok.Data()))))
+          lost[ReacIndex(reac)] = p->GetVal();
       }
       m_taggedVar.push_back(counts);
       m_normedVar.push_back(normed);
+      m_gainedVar.push_back(gained);
+      m_lostVar.push_back(lost);
     }
   }
 
@@ -2332,6 +2372,14 @@ void StripSumScatter::WriteCache(const TString &cacheName,
         TParameter<Long64_t>(
             Form("n_normed_r%d_%s", reac, m_variantNames[v].Data()),
             m_normedVar[v][ReacIndex(reac)])
+            .Write();
+        TParameter<Long64_t>(
+            Form("n_gained_r%d_%s", reac, m_variantNames[v].Data()),
+            m_gainedVar[v][ReacIndex(reac)])
+            .Write();
+        TParameter<Long64_t>(
+            Form("n_lost_r%d_%s", reac, m_variantNames[v].Data()),
+            m_lostVar[v][ReacIndex(reac)])
             .Write();
       }
   }
@@ -2541,20 +2589,29 @@ Bool_t StripSumScatter::AnyVariantKeeps(
 void StripSumScatter::TagUnderVariants(
     const EnergyView &ev, Double_t step_z, Int_t kReacMin, Int_t kReacMax,
     const std::vector<std::pair<TString, TagThresholds>> &variants,
-    const std::vector<Bool_t> &var_event, std::vector<Bool_t> &pass,
-    SingleRunFillResult &res) {
+    const std::vector<Bool_t> &var_event, Int_t won_nom,
+    std::vector<Bool_t> &pass, SingleRunFillResult &res) {
   for (size_t v = 0; v < variants.size(); v++) {
     const TagThresholds &T = variants[v].second;
-    if (!var_event[v] || (T.smooth_nsigma > 0.0 && step_z > T.smooth_nsigma))
-      continue;
-    for (Int_t reac = kReacMin; reac <= kReacMax; reac++)
-      pass[ReacIndex(reac)] = RejectReason(ev, reac, T) == kTAG_PASS;
-    const Int_t won = ResolveTag(ev, pass);
-    if (won >= 0)
-      res.tagged_var[v][ReacIndex(won)]++;
-    for (Int_t reac = kReacMin; reac <= kReacMax; reac++)
-      if ((won < 0 || reac <= won) && BeamUpstreamOf(ev, reac, T))
-        res.normed_var[v][ReacIndex(reac)]++;
+    Int_t won = -1;
+    if (var_event[v] && !(T.smooth_nsigma > 0.0 && step_z > T.smooth_nsigma)) {
+      for (Int_t reac = kReacMin; reac <= kReacMax; reac++)
+        pass[ReacIndex(reac)] = RejectReason(ev, reac, T) == kTAG_PASS;
+      won = ResolveTag(ev, pass);
+      if (won >= 0)
+        res.tagged_var[v][ReacIndex(won)]++;
+      for (Int_t reac = kReacMin; reac <= kReacMax; reac++)
+        if ((won < 0 || reac <= won) && BeamUpstreamOf(ev, reac, T))
+          res.normed_var[v][ReacIndex(reac)]++;
+    }
+    // The events the shift moves in or out of a strip's count: independent,
+    // so their number is the variance of the change.
+    if (won != won_nom) {
+      if (won >= 0)
+        res.gained_var[v][ReacIndex(won)]++;
+      if (won_nom >= 0)
+        res.lost_var[v][ReacIndex(won_nom)]++;
+    }
   }
 }
 
@@ -2639,6 +2696,8 @@ SingleRunFillResult StripSumScatter::FillRunScatters(
   const TagThresholds nominal = NominalThresholds();
   res.tagged_var.assign(variants.size(), std::vector<Long64_t>(nReacStrips, 0));
   res.normed_var.assign(variants.size(), std::vector<Long64_t>(nReacStrips, 0));
+  res.gained_var.assign(variants.size(), std::vector<Long64_t>(nReacStrips, 0));
+  res.lost_var.assign(variants.size(), std::vector<Long64_t>(nReacStrips, 0));
   std::vector<Bool_t> variesEvent;
   VariantMovesEventLevel(variants, nominal, variesEvent);
   Int_t nBeamKept = 0;
@@ -2701,15 +2760,18 @@ SingleRunFillResult StripSumScatter::FillRunScatters(
     Double_t totals[18];
     ev.Totals(totals);
     std::vector<Bool_t> pass(nReacStrips, kFALSE);
-    TagUnderVariants(ev, step_z, kReacMin, kReacMax, variants, var_event, pass,
-                     res);
+    // Nominal first: the variants count their tag changes against it.
+    Int_t won_nom = -1;
     if (nom.event && nom.smooth_ok) {
       res.pre_counts[kPRE_PASS]++;
       // The last pre-reaction count: here, not at `seen`, is what makes the
       // tag-count ratio a cross section: same gate + quality efficiencies.
       totalNormed++;
-      TagNominal(ev, totals, kReacMin, kReacMax, nReacStrips, pass, res, mask);
+      won_nom = TagNominal(ev, totals, kReacMin, kReacMax, nReacStrips, pass,
+                           res, mask);
     }
+    TagUnderVariants(ev, step_z, kReacMin, kReacMax, variants, var_event,
+                     won_nom, pass, res);
 
     // Keep reaction-passing events for traces; cap pure-beam (mutually
     // exclusive, no reaction jump); a per-task bound: the merge re-caps it.
@@ -2856,6 +2918,8 @@ void StripSumScatter::MergeRunFill(Int_t t,
       for (Int_t k = 0; k < Int_t(fills[t].tagged_var[v].size()); k++) {
         m_taggedVar[v][k] += fills[t].tagged_var[v][k];
         m_normedVar[v][k] += fills[t].normed_var[v][k];
+        m_gainedVar[v][k] += fills[t].gained_var[v][k];
+        m_lostVar[v][k] += fills[t].lost_var[v][k];
       }
   for (Int_t k = 0; k < Int_t(fills[t].cut_counts.size()); k++)
     m_cutCounts[k] += fills[t].cut_counts[k];
@@ -2894,6 +2958,83 @@ void StripSumScatter::FillScatterFile(
   }
 }
 
+// Every threshold is mean + n sigma of the reference run's beam. Each run's
+// own beam against that reference is how far its thresholds sit from where
+// they were meant to: the mean shift in reference sigma (a) and the width
+// ratio less one (b), event-weighted RMS over the runs, per strip and over
+// strips 1-16: the measured CUT_VARIATION_MEAN_STEP and _WIDTH_STEP.
+static void ReportBeamDrift(const std::vector<TString> &labels,
+                            const std::vector<Bool_t> &ok,
+                            const std::vector<Long64_t> &entries,
+                            const std::vector<std::vector<Double_t>> &mean,
+                            const std::vector<std::vector<Double_t>> &sigma) {
+  std::cout << "strip-sum-scatter: beam drift against the reference run, "
+               "event-weighted RMS over the runs (largest, run):"
+            << std::endl;
+  Double_t all_w = 0.0, all_a2 = 0.0, all_b2 = 0.0;
+  for (Int_t s = 1; s <= 16; s++) {
+    const Double_t mu0 = StripSumScatter::StripMean(s);
+    const Double_t sg0 = StripSumScatter::StripSigma(s);
+    if (!(sg0 > 0.0))
+      continue;
+    Double_t w = 0.0, a2 = 0.0, b2 = 0.0, amax = 0.0, bmax = 0.0;
+    TString arun, brun;
+    for (size_t i = 0; i < ok.size(); i++) {
+      if (!ok[i] || !(sigma[i][s] > 0.0))
+        continue;
+      const Double_t da = (mean[i][s] - mu0) / sg0;
+      const Double_t db = sigma[i][s] / sg0 - 1.0;
+      const Double_t wi = Double_t(entries[i]);
+      w += wi;
+      a2 += wi * da * da;
+      b2 += wi * db * db;
+      if (TMath::Abs(da) > amax) {
+        amax = TMath::Abs(da);
+        arun = labels[i];
+      }
+      if (TMath::Abs(db) > bmax) {
+        bmax = TMath::Abs(db);
+        brun = labels[i];
+      }
+    }
+    if (!(w > 0.0))
+      continue;
+    all_w += w;
+    all_a2 += a2;
+    all_b2 += b2;
+    std::cout << Form("  s%-2d mean %.3f sigma (%.3f, %s), width %.3f "
+                      "(%.3f, %s)",
+                      s, TMath::Sqrt(a2 / w), amax, arun.Data(),
+                      TMath::Sqrt(b2 / w), bmax, brun.Data())
+              << std::endl;
+  }
+  // Per run, the strip-averaged signed shifts: a trend over the epoch.
+  for (size_t i = 0; i < ok.size(); i++) {
+    if (!ok[i])
+      continue;
+    Double_t sa = 0.0, sb = 0.0;
+    Int_t ns = 0;
+    for (Int_t s = 1; s <= 16; s++) {
+      const Double_t sg0 = StripSumScatter::StripSigma(s);
+      if (!(sg0 > 0.0) || !(sigma[i][s] > 0.0))
+        continue;
+      sa += (mean[i][s] - StripSumScatter::StripMean(s)) / sg0;
+      sb += sigma[i][s] / sg0 - 1.0;
+      ns++;
+    }
+    if (ns > 0)
+      std::cout << Form("  %s (%lld events): mean %+.3f sigma, width %+.3f",
+                        labels[i].Data(), entries[i], sa / ns, sb / ns)
+                << std::endl;
+  }
+  if (all_w > 0.0)
+    std::cout << Form("strip-sum-scatter: beam drift over strips 1-16: a = "
+                      "%.3f sigma, b = %.3f (CUT_VARIATION_MEAN_STEP, "
+                      "CUT_VARIATION_WIDTH_STEP)",
+                      TMath::Sqrt(all_a2 / all_w), TMath::Sqrt(all_b2 / all_w))
+              << std::endl;
+}
+
 void StripSumScatter::FillScatters(const FileSet::GateGroups &groups) {
   const std::vector<Int_t> &runOrder = groups.order;
 
@@ -2907,6 +3048,10 @@ void StripSumScatter::FillScatters(const FileSet::GateGroups &groups) {
                        std::vector<Long64_t>(m_tagged.size(), 0));
     m_normedVar.assign(variants.size(),
                        std::vector<Long64_t>(m_tagged.size(), 0));
+    m_gainedVar.assign(variants.size(),
+                       std::vector<Long64_t>(m_tagged.size(), 0));
+    m_lostVar.assign(variants.size(),
+                     std::vector<Long64_t>(m_tagged.size(), 0));
     for (size_t v = 0; v < variants.size(); v++)
       m_variantNames.push_back(variants[v].first);
   }
@@ -2930,11 +3075,24 @@ void StripSumScatter::FillScatters(const FileSet::GateGroups &groups) {
   std::cout << "strip-sum-scatter: " << nRuns << " gate groups on " << n_workers
             << " workers" << std::endl;
 
-  // Phase 1: beam ellipses and the strip gate, one task per run.
+  // Phase 1: beam ellipses and the strip gate, one task per run; with the
+  // variation on, each run's beam mean and width too, for the drift report.
   std::vector<SingleRunFitResult> fits(nRuns);
+  const Bool_t kDrift = Constants::cfg.STRIP_SUM_SCATTER_CONFIG.CUT_VARIATION;
+  std::vector<std::vector<Double_t>> runMean(nRuns, std::vector<Double_t>(18)),
+      runSigma(nRuns, std::vector<Double_t>(18));
+  std::vector<Bool_t> runOk(nRuns, kFALSE);
+  std::vector<Long64_t> runEntries(nRuns, 0);
   RunIndexedParallel(nRuns, n_workers, [&](Int_t i) {
     FitGateRun(i, fits, runOrder, labelVec, chainVec);
+    if (kDrift && fits[i].ok) {
+      runEntries[i] = chainVec[i]->GetEntries();
+      runOk[i] = MeasureBeamNoise(chainVec[i], fits[i].pure_beam,
+                                  runMean[i].data(), runSigma[i].data());
+    }
   });
+  if (kDrift)
+    ReportBeamDrift(labelVec, runOk, runEntries, runMean, runSigma);
 
   // Phase 2: fill, split per file, not per run: a CoMPASS run is hundreds of
   // subfiles in one chain (SOLARIS: one per run); tasks carry their gates.

@@ -88,6 +88,8 @@ void StripSumScatterConfig::SetDefaults() {
   CUT_VARIATION = kTRUE;
   CUT_VARIATION_NSIGMA_STEP = 3.0; // the resolution, as the 87Rb paper
   CUT_VARIATION_CLIFF_STEP = 0.1;
+  CUT_VARIATION_MEAN_STEP = 0.0;
+  CUT_VARIATION_WIDTH_STEP = 0.0;
   Y_RATIO_TO_UPSTREAM = kTRUE;
 
   REAC_JUMP_NSIGMA = 1.0;
