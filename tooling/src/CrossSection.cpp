@@ -439,7 +439,9 @@ Bool_t CrossSection::LoadBeam() {
 /// every residual-production graph talys-xs wrote for it. Empty when there is
 /// no file; the plot goes on without them. The label is presentation, so the
 /// config's current one wins over the one stamped in the file; relabelling
-/// never needs a TALYS rerun.
+/// never needs a TALYS rerun. With a subtraction grid configured, its runs
+/// (g0, g1, ...) are read too, labelled as talys-xs stamped them (the model
+/// and its choice on each axis).
 void CrossSection::LoadTalys() {
   const CrossSectionConfig &X = Constants::cfg.CROSS_SECTION_CONFIG;
   const TString path = Paths::ResultsDir() + "/root_files/talys/talys_xs.root";
@@ -448,45 +450,61 @@ void CrossSection::LoadTalys() {
   TFile f(path, "READ");
   if (f.IsZombie())
     return;
-  for (Int_t m = 0;; m++) {
-    TDirectory *d = f.GetDirectory(Form("m%d", m));
-    if (!d)
-      break;
-    std::map<std::pair<Int_t, Int_t>, TGraph *> graphs;
-    for (TIter it(d->GetListOfKeys()); TObject *k = it();) {
-      Int_t z = 0, a = 0;
-      if (sscanf(k->GetName(), "rp%3d%3d", &z, &a) != 2)
+  const Int_t n_pass = X.TALYS_SUBTRACTION_GRID.empty() ? 1 : 2;
+  for (Int_t pass = 0; pass < n_pass; pass++) {
+    const Bool_t grid = pass == 1;
+    for (Int_t m = 0;; m++) {
+      TDirectory *d = f.GetDirectory(Form("%s%d", grid ? "g" : "m", m));
+      if (!d)
+        break;
+      std::map<std::pair<Int_t, Int_t>, TGraph *> graphs;
+      for (TIter it(d->GetListOfKeys()); TObject *k = it();) {
+        Int_t z = 0, a = 0;
+        if (sscanf(k->GetName(), "rp%3d%3d", &z, &a) != 2)
+          continue;
+        TGraph *g = dynamic_cast<TGraph *>(d->Get(k->GetName()));
+        if (g)
+          graphs[std::make_pair(z, a)] = static_cast<TGraph *>(g->Clone());
+      }
+      TNamed *label = dynamic_cast<TNamed *>(d->Get("label"));
+      if (grid) {
+        talys_grid_labels_.push_back(label ? TString(label->GetTitle())
+                                           : TString(Form("grid run %d", m)));
+        talys_grid_raw_.push_back(graphs);
         continue;
-      TGraph *g = dynamic_cast<TGraph *>(d->Get(k->GetName()));
-      if (g)
-        graphs[std::make_pair(z, a)] = static_cast<TGraph *>(g->Clone());
+      }
+      talys_labels_.push_back(m < Int_t(X.TALYS_MODELS.size())
+                                  ? X.TALYS_MODELS[m].label
+                              : label ? TString(label->GetTitle())
+                                      : TString(Form("TALYS model %d", m)));
+      talys_raw_.push_back(graphs);
     }
-    TNamed *label = dynamic_cast<TNamed *>(d->Get("label"));
-    talys_labels_.push_back(m < Int_t(X.TALYS_MODELS.size())
-                                ? X.TALYS_MODELS[m].label
-                            : label ? TString(label->GetTitle())
-                                    : TString(Form("TALYS model %d", m)));
-    talys_raw_.push_back(graphs);
   }
 }
 
 std::vector<CrossSection::TalysCurve>
 CrossSection::ExitCurves(const CrossSectionChannel &ch,
-                         const std::vector<TString> &exits,
-                         const char *what) const {
+                         const std::vector<TString> &exits, const char *what,
+                         Bool_t grid) const {
   const CrossSectionConfig &X = Constants::cfg.CROSS_SECTION_CONFIG;
+  const std::vector<std::map<std::pair<Int_t, Int_t>, TGraph *>> &raw =
+      grid ? talys_grid_raw_ : talys_raw_;
+  const std::vector<TString> &labels =
+      grid ? talys_grid_labels_ : talys_labels_;
   std::vector<TalysCurve> curves;
-  if (talys_raw_.empty() || exits.empty())
+  if (raw.empty() || exits.empty())
     return curves;
-  for (Int_t m = 0; m < Int_t(talys_raw_.size()); m++) {
+  TString grid_used;
+  Int_t grid_short = 0;
+  for (Int_t m = 0; m < Int_t(raw.size()); m++) {
     std::map<Double_t, Double_t> sum;
     TString used, missing;
     for (Int_t k = 0; k < Int_t(exits.size()); k++) {
       Int_t z = 0, a = 0;
       ExitResidue(exits[k], X.BEAM_Z, X.BEAM_A, z, a);
       std::map<std::pair<Int_t, Int_t>, TGraph *>::const_iterator it =
-          talys_raw_[m].find(std::make_pair(z, a));
-      if (it == talys_raw_[m].end()) {
+          raw[m].find(std::make_pair(z, a));
+      if (it == raw[m].end()) {
         missing += Form(" %s(Z=%d,A=%d)", exits[k].Data(), z, a);
         continue;
       }
@@ -501,17 +519,29 @@ CrossSection::ExitCurves(const CrossSectionChannel &ch,
         tx.push_back(it->first);
         ty.push_back(it->second);
       }
-    std::cout << "cross-section: " << ch.name << ": " << talys_labels_[m]
-              << ": summed " << what << (used.Length() ? used : " nothing")
-              << (missing.Length() ? "; not in the file:" + missing : "")
-              << std::endl;
+    if (!grid)
+      std::cout << "cross-section: " << ch.name << ": " << labels[m]
+                << ": summed " << what << (used.Length() ? used : " nothing")
+                << (missing.Length() ? "; not in the file:" + missing : "")
+                << std::endl;
+    else if (missing.Length() || tx.empty())
+      grid_short++;
+    else
+      grid_used = used;
     if (tx.empty())
       continue;
     TalysCurve c;
-    c.label = talys_labels_[m];
+    c.label = labels[m];
     c.axn = new TGraph(Int_t(tx.size()), &tx[0], &ty[0]);
     curves.push_back(c);
   }
+  if (grid)
+    std::cout << "cross-section: " << ch.name << ": subtraction grid, "
+              << raw.size() << " runs: summed " << what
+              << (grid_used.Length() ? grid_used : " nothing")
+              << (grid_short ? Form("; %d run(s) missing an exit", grid_short)
+                             : "")
+              << std::endl;
   return curves;
 }
 
@@ -533,11 +563,13 @@ Double_t
 CrossSection::SubtractedFraction(const std::vector<TalysCurve> &talys,
                                  const std::vector<TalysCurve> &talys_sub,
                                  Double_t e_out, Double_t e_in,
-                                 Double_t &spread) {
+                                 Double_t &spread, TString &range) {
   spread = 0.0;
+  range = "";
   if (talys_sub.empty() || talys.empty())
     return 0.0;
   Double_t sum = 0.0, lo = 1.0e9, hi = -1.0e9;
+  TString lo_label, hi_label;
   Int_t used = 0, skipped = 0;
   // Pair kept and subtracted curves by model label.
   for (Int_t ms = 0; ms < Int_t(talys_sub.size()); ms++) {
@@ -563,8 +595,14 @@ CrossSection::SubtractedFraction(const std::vector<TalysCurve> &talys,
       continue;
     const Double_t f = drop / (keep + drop);
     sum += f;
-    lo = TMath::Min(lo, f);
-    hi = TMath::Max(hi, f);
+    if (f < lo) {
+      lo = f;
+      lo_label = talys_sub[ms].label;
+    }
+    if (f > hi) {
+      hi = f;
+      hi_label = talys_sub[ms].label;
+    }
     used++;
   }
   if (used == 0) {
@@ -576,12 +614,16 @@ CrossSection::SubtractedFraction(const std::vector<TalysCurve> &talys,
     return 0.0;
   }
   spread = used > 1 ? 0.5 * (hi - lo) : 0.0;
+  if (used > 1)
+    range = Form("%.2f%% (%s) to %.2f%% (%s), over %d model(s)", 100.0 * lo,
+                 lo_label.Data(), 100.0 * hi, hi_label.Data(), used);
   return sum / Double_t(used);
 }
 
 Bool_t CrossSection::Strip(const CrossSectionChannel &ch,
                            const std::vector<TalysCurve> &talys,
-                           const std::vector<TalysCurve> &talys_sub, Int_t reac,
+                           const std::vector<TalysCurve> &sub_keep,
+                           const std::vector<TalysCurve> &sub_drop, Int_t reac,
                            Point &pt) {
   const StripSumScatterConfig &C = Constants::cfg.STRIP_SUM_SCATTER_CONFIG;
   const TString region = "region_" + ch.name;
@@ -634,8 +676,9 @@ Bool_t CrossSection::Strip(const CrossSectionChannel &ch,
   // Disagreement = region systematic; geometric runs away over beam tail.
   const Double_t n_raw = CountInCut(h, cut, 1.0);
   // Remove the TALYS-predicted branching fraction from the tagged count.
-  pt.sub_frac =
-      SubtractedFraction(talys, talys_sub, pt.e_out, pt.e_in, pt.sub_frac_err);
+  TString sub_range;
+  pt.sub_frac = SubtractedFraction(sub_keep, sub_drop, pt.e_out, pt.e_in,
+                                   pt.sub_frac_err, sub_range);
   const Double_t n_kept = n_raw * (1.0 - pt.sub_frac);
   if (pt.sub_frac > 0.0)
     std::cout << Form("         %s: TALYS puts %.2f%% +- %.2f%% of what is "
@@ -643,6 +686,8 @@ Bool_t CrossSection::Strip(const CrossSectionChannel &ch,
                       SubtractedLabel(ch).Data(), 100.0 * pt.sub_frac,
                       100.0 * pt.sub_frac_err, n_raw - n_kept, n_raw)
               << std::endl;
+  if (pt.sub_frac > 0.0 && sub_range.Length())
+    std::cout << "         its range: " << sub_range << std::endl;
   if (all_tagged) {
     // Every tagged event is the reaction: no enclosed-fraction correction,
     // and the systematic is the cut variation plus the gas pressure.
@@ -1541,22 +1586,43 @@ Bool_t CrossSection::RunChannel(const CrossSectionChannel &ch,
               << ": no model has any of the exits to subtract" << std::endl;
     return kFALSE;
   }
+  // With a subtraction grid configured, the share comes from its runs; a
+  // file whose grid does not match the config's is stale, not a fallback.
+  const std::vector<std::vector<TalysModel>> &axes = X.TALYS_SUBTRACTION_GRID;
+  if (!ch.subtract_exits.empty() && !axes.empty()) {
+    Int_t n_want = Int_t(X.TALYS_MODELS.size());
+    for (Int_t a = 0; a < Int_t(axes.size()); a++)
+      n_want *= Int_t(axes[a].size());
+    if (Int_t(talys_grid_raw_.size()) != n_want) {
+      std::cerr << "cross-section: channel " << ch.name
+                << ": TALYS_SUBTRACTION_GRID asks for " << n_want
+                << " runs but talys_xs.root has " << talys_grid_raw_.size()
+                << "; rerun talys-xs" << std::endl;
+      return kFALSE;
+    }
+    out.grid = ExitCurves(ch, ch.talys_exits, "the channel:", kTRUE);
+    out.grid_sub = ExitCurves(ch, ch.subtract_exits, "to subtract:", kTRUE);
+  }
+  const Bool_t use_grid = !out.grid_sub.empty();
+  const std::vector<TalysCurve> &sub_keep = use_grid ? out.grid : out.talys;
+  const std::vector<TalysCurve> &sub_drop =
+      use_grid ? out.grid_sub : out.talys_sub;
   std::cout << std::endl
             << "  " << ch.name << " " << Label(ch) << ", region_" << ch.name
             << (out.talys.empty() ? " (no TALYS curve: midpoint energies)" : "")
             << std::endl;
-  if (!out.talys_sub.empty())
+  if (!sub_drop.empty())
     std::cout << "  " << SubtractedLabel(ch)
               << " is not separable from it here, so TALYS's predicted share "
-                 "of each strip's count is removed; the models' spread on "
-                 "that share is a systematic"
-              << std::endl;
+                 "of each strip's count is removed: the mean over "
+              << (use_grid ? "the subtraction grid's runs" : "the TALYS models")
+              << ", with half their range as a systematic" << std::endl;
   std::cout << "  strip   E_cm range [MeV]    "
             << (X.EFFECTIVE_ENERGY ? "E_cm,eff" : "E_cm,mid")
             << "   N_reac    N_beam    sigma [mb]" << std::endl;
   for (Int_t reac = X.XS_STRIP_MIN; reac <= X.XS_STRIP_MAX; reac++) {
     Point pt;
-    if (Strip(ch, out.talys, out.talys_sub, reac, pt))
+    if (Strip(ch, out.talys, sub_keep, sub_drop, reac, pt))
       out.points.push_back(pt);
   }
   if (out.points.empty()) {

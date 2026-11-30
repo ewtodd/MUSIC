@@ -51,6 +51,7 @@ void CrossSectionConfig::SetDefaults() {
       "equidistant y",
       "segment 4",
   };
+  TALYS_SUBTRACTION_GRID.clear();
 
   BEAM_SIM_FILE = "";
 

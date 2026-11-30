@@ -114,6 +114,11 @@ private:
     std::vector<TalysCurve> talys;
     /// TALYS curves for the exits listed in `subtract_exits`.
     std::vector<TalysCurve> talys_sub;
+    /// The channel's and the subtracted exits' curves for every run of the
+    /// subtraction grid (CrossSectionConfig::TALYS_SUBTRACTION_GRID); empty
+    /// without one, and the subtracted share then comes from talys and
+    /// talys_sub.
+    std::vector<TalysCurve> grid, grid_sub;
     std::vector<Point> points;
   };
   /// Fit components, with kept exits before subtracted exits.
@@ -161,19 +166,25 @@ private:
   Bool_t LoadBeam();
 
   // Every residual-production graph of every model in
-  // root_files/talys/talys_xs.root, keyed by model then (Z, A).
+  // root_files/talys/talys_xs.root, keyed by model then (Z, A); with a
+  // subtraction grid configured, its runs too.
   void LoadTalys();
 
-  // Sum the named exits for each TALYS model.
+  // Sum the named exits for each TALYS model, or with `grid` for each run of
+  // the subtraction grid (one summary line instead of one per run).
   std::vector<TalysCurve> ExitCurves(const CrossSectionChannel &ch,
                                      const std::vector<TString> &exits,
-                                     const char *what) const;
+                                     const char *what,
+                                     Bool_t grid = kFALSE) const;
   Bool_t RunChannel(const CrossSectionChannel &ch, ChannelResult &out);
 
   // One strip's point, or kFALSE (with a printed reason) when it has none.
+  // `talys` sets the effective energy; the subtracted share is sub_drop's
+  // over sub_keep's plus sub_drop's, paired by label.
   Bool_t Strip(const CrossSectionChannel &ch,
                const std::vector<TalysCurve> &talys,
-               const std::vector<TalysCurve> &talys_sub, Int_t reac, Point &pt);
+               const std::vector<TalysCurve> &sub_keep,
+               const std::vector<TalysCurve> &sub_drop, Int_t reac, Point &pt);
   void CompareReference(const ChannelResult &r) const;
 
   // The figure for these channels; name is the file's basename.
@@ -253,11 +264,12 @@ private:
   Double_t CutVariation(Int_t reac, Double_t per_count, TString &detail) const;
   // The gas-pressure uncertainty on a point [mb]: relative, 1 / pressure.
   Double_t GasPressureSys(Double_t sigma) const;
-  // Return the mean subtracted branching fraction and half its model spread.
+  // Return the mean subtracted branching fraction and half its model spread;
+  // `range` names the lowest and highest models and how many were used.
   static Double_t SubtractedFraction(const std::vector<TalysCurve> &talys,
                                      const std::vector<TalysCurve> &talys_sub,
                                      Double_t e_out, Double_t e_in,
-                                     Double_t &spread);
+                                     Double_t &spread, TString &range);
   // Average a TALYS curve across a strip; covered reports grid coverage.
   static Double_t StripAverage(TGraph *g, Double_t e_out, Double_t e_in,
                                Bool_t &covered);
@@ -268,6 +280,9 @@ private:
   Double_t dE_[18], e_strip0_ = 0.0, cm_frac_ = 0.0, e_mid_[17];
   std::vector<TString> talys_labels_;
   std::vector<std::map<std::pair<Int_t, Int_t>, TGraph *>> talys_raw_;
+  // The subtraction grid's runs (g0, g1, ...), when one is configured.
+  std::vector<TString> talys_grid_labels_;
+  std::vector<std::map<std::pair<Int_t, Int_t>, TGraph *>> talys_grid_raw_;
 };
 
 #endif

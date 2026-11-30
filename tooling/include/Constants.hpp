@@ -405,6 +405,21 @@ struct CrossSectionConfig {
   /// these overrides it. The defaults (Constants.cpp) follow the group's
   /// 14O(a,p) input; a dataset may replace the whole list.
   std::vector<TString> TALYS_COMMON_KEYWORDS;
+  /// Alternatives crossed with TALYS_MODELS for the share of a channel's
+  /// count that subtract_exits removes. Each axis is one ingredient and lists
+  /// its interchangeable choices, each a label and the keywords selecting it
+  /// (written after the model's own, so they win). talys-xs runs every model
+  /// with every combination of one choice per axis, into `g0`, `g1`, ... of
+  /// talys_xs.root. cross-section then takes the subtracted share as the
+  /// mean over those runs, with half their full range as its systematic,
+  /// instead of the spread across TALYS_MODELS alone. The share is a ratio
+  /// of two exits from the same compound nucleus, so the entrance channel
+  /// (which TALYS_MODELS varies) largely cancels in it. The axes should vary
+  /// what it depends on: the exit channels' optical potentials, width
+  /// fluctuations, level densities. Empty: the TALYS_MODELS spread is used.
+  /// Only the subtraction reads these runs; the curves drawn and the
+  /// effective energies still come from TALYS_MODELS.
+  std::vector<std::vector<TalysModel>> TALYS_SUBTRACTION_GRID;
 
   /// Simulated unreacted beam, read for the energy at each strip. Relative to
   /// the dataset's sim_root_files directory.

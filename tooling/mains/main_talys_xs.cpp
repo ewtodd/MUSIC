@@ -11,10 +11,12 @@
 /// label and exact input as TNameds. Every input carries the dataset's
 /// shared settings (CrossSectionConfig::TALYS_COMMON_KEYWORDS: level
 /// density, accuracy, width fluctuations, binning) before the model's own
-/// keywords. Which channels make up (a,xn) is the
-/// analysis's business, so cross-section sums them itself. Like srim-cache in
-/// the simulator, this is the one place the external code is driven;
-/// everything downstream only reads the file.
+/// keywords. With a CrossSectionConfig::TALYS_SUBTRACTION_GRID, every model
+/// is run again with each combination of the grid's choices, into g0, g1,
+/// ...; only the subtracted share reads those. Which channels make up (a,xn)
+/// is the analysis's business, so cross-section sums them itself. Like
+/// srim-cache in the simulator, this is the one place the external code is
+/// driven; everything downstream only reads the file.
 ///
 /// TALYS comes from the talys-nix flake input, whose path the build compiles
 /// in; TALYS_BIN in the environment overrides it.
@@ -300,6 +302,44 @@ int main() {
       return 1;
     }
     std::cout << "    " << n << " residual channels" << std::endl;
+  }
+
+  // The subtraction grid: every model with one choice from each axis, the
+  // axes' keywords after the model's own. Only cross-section's subtracted
+  // share reads these.
+  const std::vector<std::vector<TalysModel>> &axes = X.TALYS_SUBTRACTION_GRID;
+  Int_t n_grid = axes.empty() ? 0 : Int_t(X.TALYS_MODELS.size());
+  for (Int_t a = 0; a < Int_t(axes.size()); a++)
+    n_grid *= Int_t(axes[a].size());
+  if (n_grid > 0)
+    std::cout << "talys-xs: subtraction grid, " << n_grid << " runs ("
+              << X.TALYS_MODELS.size() << " model(s) x " << axes.size()
+              << " axes)" << std::endl;
+  for (Int_t g = 0; g < n_grid; g++) {
+    // Mixed radix: the model varies slowest, the last axis fastest.
+    Int_t rest = g;
+    std::vector<Int_t> pick(axes.size(), 0);
+    for (Int_t a = Int_t(axes.size()) - 1; a >= 0; a--) {
+      pick[a] = rest % Int_t(axes[a].size());
+      rest /= Int_t(axes[a].size());
+    }
+    TalysModel run = X.TALYS_MODELS[rest];
+    for (Int_t a = 0; a < Int_t(axes.size()); a++) {
+      const TalysModel &choice = axes[a][pick[a]];
+      run.label += ", " + choice.label;
+      run.keywords.insert(run.keywords.end(), choice.keywords.begin(),
+                          choice.keywords.end());
+    }
+    std::cout << "  g" << g << ": " << run.label << std::endl;
+    TDirectory *dir = out.mkdir(Form("g%d", g));
+    const Int_t n = RunModel(run, talys_dir + Form("/work/g%d", g), talys,
+                             energies, 1.0 / lab_per_cm, dir);
+    if (n <= 0) {
+      if (n == 0)
+        std::cerr << "talys-xs: no residual-production files for " << run.label
+                  << std::endl;
+      return 1;
+    }
   }
   out.Close();
   std::cout << "talys-xs: -> " << out_path << std::endl;

@@ -148,6 +148,18 @@ void InitDatasetConfig() {
   gInstance.CROSS_SECTION_CONFIG.TALYS_MODELS = {
       {"TALYS HF + McFadden-Satchler", {"alphaomp 2"}},
       {"TALYS HF + Avrigeanu", {"alphaomp 6"}}};
+  // The (a,p) share is a ratio of two exits, so the alpha potential cancels
+  // in it; what moves it is the exit side. Tested 2026-11-30 against the
+  // McFadden-Satchler run: JLM nucleons raise it by 0.02-0.03 absolute
+  // (~20%), HRTW moves it by <= 0.002, ldmodel 2 and 5 by < 0.003 (the 40K
+  // levels reached are all discrete here, below 3.1 MeV). GOE (widthmode 3)
+  // is not on the grid: over 20 min for half the energies, against ~5 s for
+  // a whole Moldauer or HRTW run. Local and global
+  // Koning-Delaroche coincide here: there is no local potential for n+40K
+  // or p+40Ar.
+  gInstance.CROSS_SECTION_CONFIG.TALYS_SUBTRACTION_GRID = {
+      {{"Koning-Delaroche", {}}, {"JLM", {"jlmomp y"}}},
+      {{"Moldauer", {}}, {"HRTW", {"widthmode 2"}}}};
 
   // Here because I needed to check if CoMPASS data could be salvaged with the
   // pulse history correction... the answer is a resounding NO!
