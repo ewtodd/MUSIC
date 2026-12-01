@@ -322,11 +322,15 @@ Double_t CrossSection::GasPressureSys(Double_t sigma) const {
   return sigma * X.GAS_PRESSURE_TORR_ERR / X.GAS_PRESSURE_TORR;
 }
 
-// The cut-variation systematic: per threshold the larger change of the
-// count under its up and down shift, in quadrature; `detail` lists them.
-// Each change first loses its statistical part (Barlow, hep-ex/0207026):
-// the events the shift tags or untags are independent, so their number is
-// the change's variance, and only the excess over it is systematic.
+// The cut-variation systematic. With joint trials in the cache ("trialNNN",
+// every threshold scaled at once), the root-mean-square change over the
+// trials, less its statistical part: the conditions act on overlapping
+// events, so their one-at-a-time changes do not add in quadrature. Without,
+// per threshold the larger change under its up and down shift, in
+// quadrature. `detail` lists the one-at-a-time changes either way.
+// Each change's statistical part (Barlow, hep-ex/0207026): the events the
+// shift tags or untags are independent, so their number is the change's
+// variance, and only the excess over it is systematic.
 Double_t CrossSection::CutVariation(Int_t reac, Double_t per_count,
                                     TString &detail) const {
   detail = "";
@@ -340,6 +344,8 @@ Double_t CrossSection::CutVariation(Int_t reac, Double_t per_count,
   const Double_t s_nom = Double_t(n_nom) / Double_t(d_nom) * per_count;
   std::map<TString, Double_t> worst;
   std::map<TString, TString> sides;
+  Double_t trial_d2 = 0.0, trial_stat2 = 0.0;
+  Int_t n_trials = 0;
   TString names = vn->GetTitle(), tok;
   Int_t from = 0;
   while (names.Tokenize(tok, from, ",")) {
@@ -375,6 +381,12 @@ Double_t CrossSection::CutVariation(Int_t reac, Double_t per_count,
                           Double_t(lost) / dn / dn) *
                 per_count;
     }
+    if (tok.BeginsWith("trial")) {
+      trial_d2 += ds * ds;
+      trial_stat2 += ds_stat * ds_stat;
+      n_trials++;
+      continue;
+    }
     const Double_t d = std::sqrt(TMath::Max(0.0, ds * ds - ds_stat * ds_stat));
     if (d > worst[base])
       worst[base] = d;
@@ -387,6 +399,16 @@ Double_t CrossSection::CutVariation(Int_t reac, Double_t per_count,
        it != worst.end(); ++it) {
     var2 += it->second * it->second;
     detail += Form(" %s[%s]", it->first.Data(), sides[it->first].Data());
+  }
+  if (n_trials > 0) {
+    const Double_t rms = std::sqrt(trial_d2 / n_trials);
+    const Double_t stat = std::sqrt(trial_stat2 / n_trials);
+    const Double_t joint =
+        std::sqrt(TMath::Max(0.0, (trial_d2 - trial_stat2) / n_trials));
+    detail += Form("; joint over %d trials: rms %.2f, stat %.2f, systematic "
+                   "%.2f (one at a time in quadrature: %.2f)",
+                   n_trials, rms, stat, joint, std::sqrt(var2));
+    return joint;
   }
   return std::sqrt(var2);
 }

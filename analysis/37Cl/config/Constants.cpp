@@ -125,10 +125,13 @@ void InitDatasetConfig() {
 
   gInstance.STRIP_SUM_SCATTER_CONFIG.CUT_VARIATION = kTRUE;
   gInstance.STRIP_SUM_SCATTER_CONFIG.CUT_VARIATION_NSIGMA_STEP = 3.0;
-  // Each threshold moves by its own uncertainty: the beam reference's drift
-  // over runs 97-137 (the fill's "beam drift" report, 2026-11-29).
-  gInstance.STRIP_SUM_SCATTER_CONFIG.CUT_VARIATION_MEAN_STEP = 0.063;
-  gInstance.STRIP_SUM_SCATTER_CONFIG.CUT_VARIATION_WIDTH_STEP = 0.026;
+  // Each threshold moves by 5% of itself at one standard deviation (3 sigma
+  // to 3 +- 0.15 sigma; decided 2026-11-30). The systematic is the spread
+  // over 100 joint trials, every threshold scaled by 1 + 0.05 g at once (the
+  // conditions act on overlapping events, so their one-at-a-time changes do
+  // not add in quadrature).
+  gInstance.STRIP_SUM_SCATTER_CONFIG.CUT_VARIATION_FRACTION = 0.05;
+  gInstance.STRIP_SUM_SCATTER_CONFIG.CUT_VARIATION_TRIALS = 100;
 
   gInstance.CROSS_SECTION_CONFIG.TARGET_GAS = kHELIUM;
   gInstance.CROSS_SECTION_CONFIG.GAS_PRESSURE_TORR = 400.0;

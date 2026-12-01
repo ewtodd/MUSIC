@@ -3,6 +3,7 @@
 #include "RegionCuts.hpp"
 #include "SelectionDiagram.hpp"
 #include <TParameter.h>
+#include <TRandom3.h>
 #include <algorithm>
 #include <fstream>
 #include <sstream>
@@ -94,12 +95,37 @@ Double_t StripSumScatter::s_stripMean[18] = {1.0, 1.0, 1.0, 1.0, 1.0, 1.0,
                                              1.0, 1.0, 1.0, 1.0, 1.0, 1.0,
                                              1.0, 1.0, 1.0, 1.0, 1.0, 1.0};
 
+// Every run is cut at its own beam: while the fill works on a run's events,
+// its thread points these at that run's measured mean and width, and the
+// thresholds read them; elsewhere (the reference run, the plots, the
+// simulation comparison) they are null and the reference is read.
+namespace {
+thread_local const Double_t *t_runMean = nullptr;
+thread_local const Double_t *t_runSigma = nullptr;
+
+// Scope of one run's beam on the current thread.
+struct RunBeamScope {
+  RunBeamScope(const Double_t *mean, const Double_t *sigma) {
+    t_runMean = mean;
+    t_runSigma = sigma;
+  }
+  ~RunBeamScope() {
+    t_runMean = nullptr;
+    t_runSigma = nullptr;
+  }
+};
+} // namespace
+
 Double_t StripSumScatter::StripSigma(Int_t strip) {
-  return (strip >= 0 && strip < 18) ? s_stripSigma[strip] : 0.0;
+  if (!(strip >= 0 && strip < 18))
+    return 0.0;
+  return t_runSigma ? t_runSigma[strip] : s_stripSigma[strip];
 }
 
 Double_t StripSumScatter::StripMean(Int_t strip) {
-  return (strip >= 0 && strip < 18) ? s_stripMean[strip] : 1.0;
+  if (!(strip >= 0 && strip < 18))
+    return 1.0;
+  return t_runMean ? t_runMean[strip] : s_stripMean[strip];
 }
 
 void StripSumScatter::SetStripNoise(const Double_t *mean,
@@ -139,15 +165,12 @@ StripSumScatter::ThresholdVariants() {
   if (!C.CUT_VARIATION)
     return out;
   const TagThresholds nom = NominalThresholds();
-  // The step: flat NSIGMA_STEP, or where the threshold is uncertain from the
-  // beam reference's run-to-run drift (see CUT_VARIATION_MEAN_STEP).
-  const Double_t a = C.CUT_VARIATION_MEAN_STEP;
-  const Double_t b = C.CUT_VARIATION_WIDTH_STEP;
-  const Bool_t calib = a > 0.0 || b > 0.0;
-  // n: the threshold in sigma; k: how many strip means the condition compares.
-  auto step = [&](Double_t n, Double_t k) {
-    return calib ? TMath::Sqrt(k * a * a + n * n * b * b)
-                 : C.CUT_VARIATION_NSIGMA_STEP;
+  // The step: a fraction f of the threshold itself (n sigma by f n sigma),
+  // or with f off, the flat NSIGMA_STEP.
+  const Double_t f = C.CUT_VARIATION_FRACTION;
+  const Bool_t fractional = f > 0.0;
+  auto step = [&](Double_t n) {
+    return fractional ? f * TMath::Abs(n) : C.CUT_VARIATION_NSIGMA_STEP;
   };
   // One threshold at a time, up and down; only the conditions that are on.
   // The sign convention is the threshold's own: "+" is the larger value.
@@ -163,39 +186,38 @@ StripSumScatter::ThresholdVariants() {
       // The beam selection: the event-level cuts every count and denominator
       // pass through.
       {"gate", &TagThresholds::gate_nsigma, nom.gate_nsigma > 0.0,
-       step(nom.gate_nsigma, 1), kFALSE},
+       step(nom.gate_nsigma), kFALSE},
       {"pileup", &TagThresholds::pileup_nsigma, nom.pileup_nsigma > 0.0,
-       step(nom.pileup_nsigma, 1), kFALSE},
+       step(nom.pileup_nsigma), kFALSE},
       {"noise", &TagThresholds::noise_nsigma, nom.noise_nsigma > 0.0,
-       step(nom.noise_nsigma, 1), kFALSE},
+       step(nom.noise_nsigma), kFALSE},
       {"upstream", &TagThresholds::upstream_nsigma, nom.require_upstream,
-       step(nom.upstream_nsigma, 1), kFALSE},
-      // The jump and the step cuts compare two strips' means.
-      {"jump", &TagThresholds::jump_nsigma, kTRUE, step(nom.jump_nsigma, 2),
+       step(nom.upstream_nsigma), kFALSE},
+      {"jump", &TagThresholds::jump_nsigma, kTRUE, step(nom.jump_nsigma),
        kFALSE},
       {"smooth", &TagThresholds::smooth_nsigma, nom.smooth_nsigma > 0.0,
-       step(nom.smooth_nsigma, 2), kFALSE},
+       step(nom.smooth_nsigma), kFALSE},
       {"tailrise", &TagThresholds::tail_rise_nsigma,
        nom.tail_rise_nsigma > 0.0 && nom.tail_fall_from_strip > 0,
-       step(nom.tail_rise_nsigma, 2), kFALSE},
+       step(nom.tail_rise_nsigma), kFALSE},
       {"return", &TagThresholds::tail_return_nsigma,
-       nom.tail_rerise_nsigma > 0.0, step(nom.tail_return_nsigma, 1), kFALSE},
+       nom.tail_rerise_nsigma > 0.0, step(nom.tail_return_nsigma), kFALSE},
       {"rerise", &TagThresholds::tail_rerise_nsigma,
-       nom.tail_rerise_nsigma > 0.0, step(nom.tail_rerise_nsigma, 1), kFALSE},
+       nom.tail_rerise_nsigma > 0.0, step(nom.tail_rerise_nsigma), kFALSE},
       {"post", &TagThresholds::post_above_nsigma,
        nom.post_above_nsigma > 0.0 && nom.post_above_strips > 0,
-       step(nom.post_above_nsigma, 1), kFALSE},
+       step(nom.post_above_nsigma), kFALSE},
       // The end strip is always tested; its threshold, mean - n sigma, is
       // meaningful for any n, so the shift is never skipped.
       {"end", &TagThresholds::end_strip_nsigma, kTRUE,
-       step(nom.end_strip_nsigma, 1), kTRUE},
-      // Flat: the crossing strip moves by one (never down to off). From the
-      // drift: the level it may not fall below (the mean) moves by a.
-      {"cross",
-       calib ? &TagThresholds::cross_nsigma : &TagThresholds::cross_min_strip,
-       cross_on, calib ? step(0.0, 1) : 1.0, calib},
+       step(nom.end_strip_nsigma), kTRUE},
+      // The crossing strip, an integer, is a geometric choice rather than a
+      // threshold in sigma: with the fractional step it is not varied; with
+      // the flat step it moves by one (never down to off).
+      {"cross", &TagThresholds::cross_min_strip, cross_on && !fractional, 1.0,
+       kFALSE},
       {"cliff", &TagThresholds::cliff_max, nom.cliff_max > 0.0,
-       C.CUT_VARIATION_CLIFF_STEP, kFALSE},
+       fractional ? f * nom.cliff_max : C.CUT_VARIATION_CLIFF_STEP, kFALSE},
   };
   for (size_t v = 0; v < sizeof(vars) / sizeof(vars[0]); v++) {
     if (!vars[v].on || !(vars[v].step > 0.0))
@@ -209,6 +231,26 @@ StripSumScatter::ThresholdVariants() {
         continue;
       out.push_back(
           std::make_pair(TString(vars[v].name) + (dir > 0 ? "+" : "-"), T));
+    }
+  }
+  // Joint trials: every varied threshold scaled at once, each by its own
+  // 1 + f g. A draw is made for every listed condition, varied or not, so
+  // the sequence is the same whichever are on; the seed is fixed.
+  if (fractional && C.CUT_VARIATION_TRIALS > 0) {
+    TRandom3 rng(20261130);
+    for (Int_t k = 0; k < C.CUT_VARIATION_TRIALS; k++) {
+      TagThresholds T = nom;
+      for (size_t v = 0; v < sizeof(vars) / sizeof(vars[0]); v++) {
+        const Double_t g = rng.Gaus();
+        // The crossing strip is not varied (its step is not fractional).
+        if (!vars[v].on || vars[v].field == &TagThresholds::cross_min_strip)
+          continue;
+        const Double_t scaled = nom.*(vars[v].field) * (1.0 + f * g);
+        // Never switch a condition off: keep it above 0 where 0 means off.
+        if (vars[v].any_sign || scaled > 0.0)
+          T.*(vars[v].field) = scaled;
+      }
+      out.push_back(std::make_pair(TString(Form("trial%03d", k)), T));
     }
   }
   return out;
@@ -564,15 +606,22 @@ std::vector<SelectionStep> StripSumScatter::DescribeSelection() {
       kTRUE, -1, -1);
   if (C.AN_REGION_MODE == StripSumScatterConfig::AN_REGION_ALL_TAGGED) {
     TString sys = "no cut variation";
-    if (C.CUT_VARIATION &&
-        (C.CUT_VARIATION_MEAN_STEP > 0.0 || C.CUT_VARIATION_WIDTH_STEP > 0.0))
+    if (C.CUT_VARIATION && C.CUT_VARIATION_FRACTION > 0.0 &&
+        C.CUT_VARIATION_TRIALS > 0)
+      sys = Form("systematic: the spread of σ over %d joint trials, every "
+                 "beam-selection and identification threshold scaled at "
+                 "once by its own 1 + %.2f g (g standard normal; the "
+                 "beam-crossing strip not varied), less its statistical "
+                 "part, with the gas pressure uncertainty",
+                 C.CUT_VARIATION_TRIALS, C.CUT_VARIATION_FRACTION);
+    else if (C.CUT_VARIATION && C.CUT_VARIATION_FRACTION > 0.0)
       sys = Form("systematic: each beam-selection and identification "
-                 "threshold at n σ shifted by its uncertainty from the beam "
-                 "drift, √(k·%.2f² + n²·%.2f²) σ (cliff ±%.2f), one at a "
-                 "time, the change less its statistical part, largest per "
-                 "condition in quadrature, with the gas pressure uncertainty",
-                 C.CUT_VARIATION_MEAN_STEP, C.CUT_VARIATION_WIDTH_STEP,
-                 C.CUT_VARIATION_CLIFF_STEP);
+                 "threshold shifted by ±%.0f%% of itself (n σ to (1 ± %.2f) "
+                 "n σ; the beam-crossing strip is not varied), one at a time, "
+                 "the change "
+                 "less its statistical part, largest per condition in "
+                 "quadrature, with the gas pressure uncertainty",
+                 100.0 * C.CUT_VARIATION_FRACTION, C.CUT_VARIATION_FRACTION);
     else if (C.CUT_VARIATION)
       sys = Form("systematic: each beam-selection and identification "
                  "condition shifted ±%.1f σ (cliff ±%.2f), one at a time, "
@@ -1359,7 +1408,7 @@ TString StripSumScatter::BuildFingerprint(const FileSet::GateGroups &groups) {
   // Two parts split by the bar. Before: what decides tagging and keeping; a
   // change there refills. After: plane-only, re-projected from the reservoir.
   TString s =
-      Form("v46 reac[%d,%d] short=%d bmult[%d,%d] pileup=%.2fsig,%d "
+      Form("v49 reac[%d,%d] short=%d bmult[%d,%d] pileup=%.2fsig,%d "
            "noise=%.2fsig,%d "
            "jump=%.2fsig smooth=%.2fsig "
            "end=%.2fsig gate[s%d,%.2f,c%.4f,%d,%.3f,%.3f]",
@@ -1394,9 +1443,12 @@ TString StripSumScatter::BuildFingerprint(const FileSet::GateGroups &groups) {
               C.POST_CROSS_MIN_STRIP, C.TAIL_CLIFF_MAX_FRACTION);
     // The variation steps: the variant counts in the cache depend on them.
     if (C.CUT_VARIATION)
-      s += Form(" var[%.2fsig,%.2f,a%.3f,b%.3f,flips]",
+      s += Form(" var[%.2fsig,%.2f,f%.3f,t%d,flips]",
                 C.CUT_VARIATION_NSIGMA_STEP, C.CUT_VARIATION_CLIFF_STEP,
-                C.CUT_VARIATION_MEAN_STEP, C.CUT_VARIATION_WIDTH_STEP);
+                C.CUT_VARIATION_FRACTION, C.CUT_VARIATION_TRIALS);
+    // Thresholds from each run's own beam (v47 on): the reference below is
+    // the first run's, for the plots and the simulation comparison.
+    s += " perrun";
     s += " beam[";
     for (Int_t strip = 1; strip <= 17; strip++)
       s += Form("%s%.4f/%.4f", strip == 1 ? "" : ",", StripMean(strip),
@@ -2958,11 +3010,10 @@ void StripSumScatter::FillScatterFile(
   }
 }
 
-// Every threshold is mean + n sigma of the reference run's beam. Each run's
-// own beam against that reference is how far its thresholds sit from where
-// they were meant to: the mean shift in reference sigma (a) and the width
-// ratio less one (b), event-weighted RMS over the runs, per strip and over
-// strips 1-16: the measured CUT_VARIATION_MEAN_STEP and _WIDTH_STEP.
+// Each run is cut at its own beam; this reports how the runs' beams differ
+// from the first run's: the mean shift in the first run's sigma (a) and the
+// width ratio less one (b), event-weighted RMS over the runs, per strip and
+// over strips 1-16, and per run the strip averages and its own widths.
 static void ReportBeamDrift(const std::vector<TString> &labels,
                             const std::vector<Bool_t> &ok,
                             const std::vector<Long64_t> &entries,
@@ -3008,29 +3059,36 @@ static void ReportBeamDrift(const std::vector<TString> &labels,
                       TMath::Sqrt(b2 / w), bmax, brun.Data())
               << std::endl;
   }
-  // Per run, the strip-averaged signed shifts: a trend over the epoch.
+  // Per run, the strip-averaged signed shifts: a trend over the epoch. Then
+  // the run's own absolute widths (beam units, so a fractional resolution),
+  // averaged over strips and per strip: what the run's thresholds are built
+  // from.
   for (size_t i = 0; i < ok.size(); i++) {
     if (!ok[i])
       continue;
-    Double_t sa = 0.0, sb = 0.0;
+    Double_t sa = 0.0, sb = 0.0, sw = 0.0;
     Int_t ns = 0;
+    TString per_strip;
     for (Int_t s = 1; s <= 16; s++) {
       const Double_t sg0 = StripSumScatter::StripSigma(s);
       if (!(sg0 > 0.0) || !(sigma[i][s] > 0.0))
         continue;
       sa += (mean[i][s] - StripSumScatter::StripMean(s)) / sg0;
       sb += sigma[i][s] / sg0 - 1.0;
+      sw += sigma[i][s];
+      per_strip += Form(" s%d %.5f", s, sigma[i][s]);
       ns++;
     }
     if (ns > 0)
-      std::cout << Form("  %s (%lld events): mean %+.3f sigma, width %+.3f",
-                        labels[i].Data(), entries[i], sa / ns, sb / ns)
+      std::cout << Form("  %s (%lld events): mean %+.3f sigma, width %+.3f; "
+                        "absolute width %.5f (strip average);%s",
+                        labels[i].Data(), entries[i], sa / ns, sb / ns, sw / ns,
+                        per_strip.Data())
                 << std::endl;
   }
   if (all_w > 0.0)
     std::cout << Form("strip-sum-scatter: beam drift over strips 1-16: a = "
-                      "%.3f sigma, b = %.3f (CUT_VARIATION_MEAN_STEP, "
-                      "CUT_VARIATION_WIDTH_STEP)",
+                      "%.3f sigma, b = %.3f (each run is cut at its own beam)",
                       TMath::Sqrt(all_a2 / all_w), TMath::Sqrt(all_b2 / all_w))
               << std::endl;
 }
@@ -3075,24 +3133,38 @@ void StripSumScatter::FillScatters(const FileSet::GateGroups &groups) {
   std::cout << "strip-sum-scatter: " << nRuns << " gate groups on " << n_workers
             << " workers" << std::endl;
 
-  // Phase 1: beam ellipses and the strip gate, one task per run; with the
-  // variation on, each run's beam mean and width too, for the drift report.
+  // Phase 1, one task per run: the beam ellipses and the strip gate, and the
+  // run's own beam mean and width per strip, which its thresholds are built
+  // from in the fill.
   std::vector<SingleRunFitResult> fits(nRuns);
-  const Bool_t kDrift = Constants::cfg.STRIP_SUM_SCATTER_CONFIG.CUT_VARIATION;
   std::vector<std::vector<Double_t>> runMean(nRuns, std::vector<Double_t>(18)),
       runSigma(nRuns, std::vector<Double_t>(18));
   std::vector<Bool_t> runOk(nRuns, kFALSE);
   std::vector<Long64_t> runEntries(nRuns, 0);
   RunIndexedParallel(nRuns, n_workers, [&](Int_t i) {
     FitGateRun(i, fits, runOrder, labelVec, chainVec);
-    if (kDrift && fits[i].ok) {
+    if (fits[i].ok) {
       runEntries[i] = chainVec[i]->GetEntries();
       runOk[i] = MeasureBeamNoise(chainVec[i], fits[i].pure_beam,
                                   runMean[i].data(), runSigma[i].data());
     }
   });
-  if (kDrift)
-    ReportBeamDrift(labelVec, runOk, runEntries, runMean, runSigma);
+  // A run whose own beam could not be measured falls back to the first run's.
+  Int_t nFallback = 0;
+  for (Int_t i = 0; i < nRuns; i++)
+    if (fits[i].ok && !runOk[i]) {
+      for (Int_t s = 0; s < 18; s++) {
+        runMean[i][s] = s_stripMean[s];
+        runSigma[i][s] = s_stripSigma[s];
+      }
+      nFallback++;
+    }
+  if (nFallback > 0)
+    std::cout << "strip-sum-scatter: " << nFallback
+              << " run(s) without their own beam measurement use the first "
+                 "run's"
+              << std::endl;
+  ReportBeamDrift(labelVec, runOk, runEntries, runMean, runSigma);
 
   // Phase 2: fill, split per file, not per run: a CoMPASS run is hundreds of
   // subfiles in one chain (SOLARIS: one per run); tasks carry their gates.
@@ -3139,6 +3211,9 @@ void StripSumScatter::FillScatters(const FileSet::GateGroups &groups) {
   phase.fills.resize(nTasks);
   phase.filled.assign(nTasks, kFALSE);
   RunIndexedParallel(nTasks, fill_workers, [&](Int_t t) {
+    // This file's events are cut at its run's own beam.
+    const Int_t ri = tasks[t].run_idx;
+    RunBeamScope scope(runMean[ri].data(), runSigma[ri].data());
     FillScatterFile(t, tasks, runOrder, labelVec, fits, phase);
   });
   m_nSeen = phase.totalSeen;

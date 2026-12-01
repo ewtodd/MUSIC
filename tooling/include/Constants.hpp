@@ -160,21 +160,26 @@ struct StripSumScatterConfig {
   /// shifts and adds them in quadrature, with the gas-pressure uncertainty
   /// (GAS_PRESSURE_TORR_ERR). The counts travel with the cache.
   ///
-  /// With CUT_VARIATION_MEAN_STEP or CUT_VARIATION_WIDTH_STEP above 0, the
-  /// step is instead where the threshold itself is uncertain: a threshold
-  /// at mean + n sigma moves by sqrt(k a^2 + n^2 b^2) sigma, with a the
-  /// run-to-run spread of the beam mean in sigma, b the fractional spread
-  /// of the width, and k the number of strip means the condition compares
-  /// (2 for the jump and the step cuts). The beam-crossing level (the mean,
-  /// n = 0) moves by a instead of the crossing strip by one. The fill
-  /// prints the measured a and b for every run against the reference run.
+  /// With CUT_VARIATION_FRACTION above 0 (it takes precedence over the flat
+  /// step), every threshold moves by that fraction of itself: n sigma by
+  /// +- f n sigma (3 sigma to 3.3 and 2.7 at f = 0.1), the cliff fraction by
+  /// +- f of it; the beam-crossing strip, an integer, is not varied.
+  ///
+  /// The conditions act on overlapping events, so their one-at-a-time
+  /// changes do not add in quadrature. With CUT_VARIATION_TRIALS above 0
+  /// (and f set), the systematic is instead the spread of the cross section
+  /// over that many joint trials: in each, every varied threshold is scaled
+  /// independently by 1 + f g, g standard normal (a fixed seed, so a rerun
+  /// repeats them), and the whole selection is applied at once. The
+  /// one-at-a-time changes are still counted and reported, as each
+  /// condition's sensitivity.
   /// Either way, the cross section subtracts from each change its own
   /// statistical part, the events the variant tags or untags (Barlow).
   Bool_t CUT_VARIATION;
   Double_t CUT_VARIATION_NSIGMA_STEP;
   Double_t CUT_VARIATION_CLIFF_STEP;
-  Double_t CUT_VARIATION_MEAN_STEP;  ///< a above, in sigma; 0 = flat step.
-  Double_t CUT_VARIATION_WIDTH_STEP; ///< b above, a fraction; 0 = flat step.
+  Double_t CUT_VARIATION_FRACTION; ///< f above; 0 = the flat step.
+  Int_t CUT_VARIATION_TRIALS;      ///< joint trials; 0 = one at a time only.
 
   /// Normalize the partial dE sum on y axis by the event's own mean deposit
   /// over strips 1 .. reac-1, so per-event beam
