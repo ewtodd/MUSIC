@@ -143,7 +143,7 @@ void InitDatasetConfig() {
   gInstance.CROSS_SECTION_CONFIG.XS_STRIP_MIN = 2;
   gInstance.CROSS_SECTION_CONFIG.XS_STRIP_MAX = 9;
   gInstance.CROSS_SECTION_CONFIG.EFFECTIVE_ENERGY = kTRUE;
-  gInstance.CROSS_SECTION_CONFIG.PRELIMINARY = kTRUE;
+  gInstance.CROSS_SECTION_CONFIG.PRELIMINARY = kFALSE;
   gInstance.CROSS_SECTION_CONFIG.EPOCHS = {"late"};
   // TALYS supplies the unresolved (a,p) branching correction.
   gInstance.CROSS_SECTION_CONFIG.CHANNELS = {
@@ -160,9 +160,11 @@ void InitDatasetConfig() {
   // a whole Moldauer or HRTW run. Local and global
   // Koning-Delaroche coincide here: there is no local potential for n+40K
   // or p+40Ar.
+  // Only the nucleon potential is varied (decided 2026-11-30): the width
+  // fluctuation treatment moves the share by <= 0.002 (HRTW against the
+  // default Moldauer), so it is left at the default.
   gInstance.CROSS_SECTION_CONFIG.TALYS_SUBTRACTION_GRID = {
-      {{"Koning-Delaroche", {}}, {"JLM", {"jlmomp y"}}},
-      {{"Moldauer", {}}, {"HRTW", {"widthmode 2"}}}};
+      {{"Koning-Delaroche", {}}, {"JLM", {"jlmomp y"}}}};
 
   // Here because I needed to check if CoMPASS data could be salvaged with the
   // pulse history correction... the answer is a resounding NO!
