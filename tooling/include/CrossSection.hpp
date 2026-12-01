@@ -131,12 +131,16 @@ private:
   };
   /// The per-exit scale fit, post-pinning: the scales and their errors,
   /// the free and pinned exit indices, the covariance of the free scales,
-  /// the chi2, and `nf`, the number of free scales.
+  /// the chi2, and `nf`, the number of free scales. The `_raw` fields are
+  /// the first pass, before any scale is pinned at 0.
   struct ScaleFit {
     std::vector<Double_t> scale;
     std::vector<Double_t> scale_err;
     std::vector<Double_t> scale_raw;
     std::vector<Double_t> scale_raw_err;
+    /// The largest |correlation| between two scales of the first pass, with
+    /// its sign; 0 with fewer than two free scales.
+    Double_t rho_raw = 0.0;
     std::vector<Int_t> free_idx;
     std::vector<Int_t> pinned;
     TMatrixD cov;

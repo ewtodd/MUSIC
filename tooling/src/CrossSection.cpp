@@ -948,8 +948,8 @@ void CrossSection::Draw(const std::vector<const ChannelResult *> &rs,
   TCanvas *c = PlottingUtils::GetConfiguredCanvas(kTRUE);
   TH1F *frame =
       c->DrawFrame(fx_lo - 0.4, 0.5 * fy_lo, fx_hi + 0.4, 3.0 * fy_hi);
-  frame->SetTitle(Form("%s%s;%s [MeV];#sigma [mb]", Paths::DatasetName().Data(),
-                       rs.size() == 1 ? Label(*rs[0]->ch).Data() : "",
+  // No title: the caption names the reaction.
+  frame->SetTitle(Form(";%s [MeV];#sigma [mb]",
                        Constants::cfg.CROSS_SECTION_CONFIG.EFFECTIVE_ENERGY
                            ? "E_{c.m.,eff}"
                            : "E_{c.m.}"));
@@ -1088,12 +1088,20 @@ void CrossSection::FitExitScales(
     fs.cov = mat;
     fs.cov.Invert();
     const TVectorD sol = fs.cov * rhs;
-    // Preserve the raw solution before nonnegative pinning.
+    // Preserve the raw solution before nonnegative pinning, with how
+    // degenerate it is: pinning removes the scale it would correlate with.
     if (first_pass) {
       for (Int_t a = 0; a < nf; a++) {
         fs.scale_raw[fs.free_idx[a]] = sol[a];
         fs.scale_raw_err[fs.free_idx[a]] =
             std::sqrt(TMath::Max(0.0, fs.cov[a][a]));
+        for (Int_t b = a + 1; b < nf; b++)
+          if (fs.cov[a][a] > 0.0 && fs.cov[b][b] > 0.0) {
+            const Double_t c =
+                fs.cov[a][b] / std::sqrt(fs.cov[a][a] * fs.cov[b][b]);
+            if (std::fabs(c) > std::fabs(fs.rho_raw))
+              fs.rho_raw = c;
+          }
       }
       first_pass = kFALSE;
     }
@@ -1199,16 +1207,9 @@ void CrossSection::PrintSubtractionCheck(const ChannelResult &r,
                       expected)
               << std::endl;
   }
-  // Report whether the component fit is informative.
-  Double_t rho = 0.0;
-  for (Int_t a = 0; a < fs.nf; a++)
-    for (Int_t b = a + 1; b < fs.nf; b++)
-      if (fs.cov[a][a] > 0.0 && fs.cov[b][b] > 0.0) {
-        const Double_t c =
-            fs.cov[a][b] / std::sqrt(fs.cov[a][a] * fs.cov[b][b]);
-        if (std::fabs(c) > std::fabs(rho))
-          rho = c;
-      }
+  // Report whether the component fit is informative. The correlation is the
+  // unpinned fit's: once a scale is pinned there is none left to compare.
+  const Double_t rho = fs.rho_raw;
   const Double_t chi2_ndf =
       np > fs.nf ? fs.chi2 / Double_t(np - fs.nf) : fs.chi2;
   const Bool_t degenerate = std::fabs(rho) > 0.9;
@@ -1366,10 +1367,11 @@ void CrossSection::FitLegendWidthPx(const ScaleFit &fs,
     legend_labels.push_back(ch.reference_label);
   legend_labels.push_back(Label(ch) + " scaled");
   legend_labels.push_back(scale_text);
-  legend_labels.push_back(Label(ch));
+  legend_labels.push_back(Label(ch) + " unscaled");
   if (comp.Size() > 1)
     for (Int_t k = 0; k < comp.Size(); k++)
-      legend_labels.push_back(comp.label[k]);
+      if (k >= comp.n_keep || comp.n_keep > 1)
+        legend_labels.push_back(comp.label[k]);
   legend_width_px = PlottingUtils::LegendWidthPx(legend_labels, model_label);
 }
 
@@ -1430,18 +1432,23 @@ void CrossSection::DrawFitTopPanel(
     pads.entries.push_back(std::make_pair((TObject *)nullptr, scale_text));
   }
   if (TGraph *g = Clipped(sum, x_lo, x_hi)) {
+    // Dashed: the model as calculated, against the solid scaled curve.
     PlottingUtils::ConfigureGraph(g, kBlack);
+    g->SetLineStyle(2);
     g->Draw("L SAME");
-    pads.entries.push_back(std::make_pair(g, Label(ch)));
+    pads.entries.push_back(std::make_pair(g, Label(ch) + " unscaled"));
   }
   if (nc > 1)
     for (Int_t k = 0; k < nc; k++) {
+      // Subtracted exits are dotted and grey; a lone kept exit is the
+      // unscaled sum itself, so it is not drawn twice.
+      const Bool_t subtracted = k >= comp.n_keep;
+      if (!subtracted && comp.n_keep == 1)
+        continue;
       TGraph *g = Clipped(comp.graph[k], x_lo, x_hi);
       if (!g)
         continue;
       PlottingUtils::ConfigureGraph(g, kComponentColor[k % 4]);
-      // Subtracted exits are dotted and grey.
-      const Bool_t subtracted = k >= comp.n_keep;
       if (subtracted)
         g->SetLineColor(kGray + 1);
       g->SetLineStyle(subtracted ? 3 : 2);
@@ -1553,10 +1560,8 @@ void CrossSection::DrawFit(const ChannelResult &r, const TString &name) const {
     leg->AddEntry(pads.entries[k].first, pads.entries[k].second,
                   pads.entries[k].first ? "l" : "");
 
+  // No title: the caption names the reaction.
   PlottingUtils::ScaleFigure(pads.plot);
-  PlottingUtils::DrawTitle(
-      pads.top, Form("%s%s", Paths::DatasetName().Data(), Label(ch).Data()),
-      PlottingUtils::FigureScale(pads.plot));
   Plots::SaveFigure(pads.c, name, "cross_section", PlotSaveOptions::kLOG);
   delete pads.c;
 }
