@@ -354,11 +354,15 @@ struct TalysModel {
 /**
  * @brief The fill gas the beam reacts in.
  *
- * Only helium so far. The per-gas numbers the cross section needs come from
- * TargetGasA() and TargetGasAtomsPerMolecule() rather than being repeated at
- * each use.
+ * Helium, pure or with a CO2 admixture; the beam reacts on the helium either
+ * way. The per-gas numbers the cross section needs come from TargetGasA() and
+ * TargetGasAtomsPerMolecule() rather than being repeated at each use.
  */
-enum TargetGas { kHELIUM /**< Helium fill. */ };
+enum TargetGas {
+  kHELIUM,       /**< Helium fill. */
+  kHELIUM_CO2_10 /**< 90% 4He + 10% CO2 by volume (the simulator's
+                    `HeCO2_10`): 0.9 helium atoms per molecule of fill. */
+};
 
 /// @brief Mass number of the target nucleus in a fill gas.
 /// @param gas Fill gas.
@@ -467,6 +471,28 @@ struct CrossSectionConfig {
   /// plot area) so a figure that leaves the analysis before its systematics
   /// are settled says so on its face.
   Bool_t PRELIMINARY;
+
+  /// A dataset with no measurement yet, such as a proposal: cross-section
+  /// draws each channel's TALYS curves in the measured figures' style, and
+  /// in place of measured points the point each strip from XS_STRIP_MIN to
+  /// XS_STRIP_MAX would give, at its energies in the simulated beam
+  /// (BEAM_SIM_FILE): the first model's strip-averaged cross section at the
+  /// strip's effective energy, labelled with the strip number on a channel's
+  /// own figure but not on the combined one. For each strip
+  /// it prints those energies, every model's strip-averaged cross section,
+  /// and the reactions per beam ion at GAS_PRESSURE_TORR. It reads no scatter
+  /// cache or region cut, so it needs only talys-xs and the beam simulation.
+  Bool_t PREDICTION_ONLY;
+  /// The prediction figure's lowest cross section [mb]. Near a threshold the
+  /// curves fall by many decades, which would otherwise set the frame and
+  /// squeeze the energies that can be measured. 0: frame on the curves.
+  Double_t PREDICTION_SIGMA_FLOOR_MB;
+  /// Beam intensity [particles/s] and beam time [h] the prediction table
+  /// turns into expected reactions per strip: rate times time times the
+  /// reactions per beam ion, with no detection efficiency. 0 for either:
+  /// no counts column.
+  Double_t PREDICTION_BEAM_PPS;
+  Double_t PREDICTION_BEAM_HOURS;
 
   /// Epochs whose runs feed the cross-section chain (strip-sum-scatter,
   /// compute-regions, cross-section), by name. Those binaries run with no

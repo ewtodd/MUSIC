@@ -419,7 +419,6 @@ Double_t CrossSection::CutVariation(Int_t reac, Double_t per_count,
 }
 
 Bool_t CrossSection::LoadCache() {
-  const CrossSectionConfig &X = Constants::cfg.CROSS_SECTION_CONFIG;
   TString path = IO::GetRootFilesBaseDir() + "/" + StripSumScatter::CacheName();
   cache_ = new TFile(path, "READ");
   if (cache_->IsZombie()) {
@@ -436,11 +435,16 @@ Bool_t CrossSection::LoadCache() {
               << std::endl;
     return kFALSE;
   }
-  // Areal density of one strip: ideal gas at the fill conditions.
+  SetGasDensity();
+  return kTRUE;
+}
+
+// Areal density of one strip: ideal gas at the fill conditions.
+void CrossSection::SetGasDensity() {
+  const CrossSectionConfig &X = Constants::cfg.CROSS_SECTION_CONFIG;
   n_gas_ = X.GAS_PRESSURE_TORR * kPaPerTorr / (kBoltzmann * kGasTemperatureK) *
            1.0e-6 * TargetGasAtomsPerMolecule(X.TARGET_GAS);
   areal_ = n_gas_ * kStripLengthCm;
-  return kTRUE;
 }
 
 /// The simulated beam's loss per strip and the energy entering strip 0, and
@@ -1119,6 +1123,16 @@ void CrossSection::CompareReference(const ChannelResult &r) const {
 /// channel: its own title. Several: the dataset alone, every channel labelled.
 void CrossSection::Draw(const std::vector<const ChannelResult *> &rs,
                         const TString &name) const {
+  const CrossSectionConfig &X = Constants::cfg.CROSS_SECTION_CONFIG;
+  // A prediction's points are where each strip would report, on the first
+  // model's curve, not measurements.
+  const Bool_t prediction = X.PREDICTION_ONLY;
+  TString points_label = "Present Work";
+  if (prediction) {
+    points_label = Form("MUSIC strips, %.0f Torr", X.GAS_PRESSURE_TORR);
+    if (beam_stopping_.Length() > 0)
+      points_label += " (" + beam_stopping_ + ")";
+  }
   Double_t fx_lo = 1.0e9, fx_hi = -1.0e9, fy_lo = 1.0e9, fy_hi = -1.0e9;
   struct Series {
     TGraphAsymmErrors *g;
@@ -1146,16 +1160,19 @@ void CrossSection::Draw(const std::vector<const ChannelResult *> &rs,
       fy_lo = TMath::Min(fy_lo, vy.back());
       fy_hi = TMath::Max(fy_hi, vy.back());
     }
-    if (vx.empty())
-      continue;
-    Series s;
-    s.g = new TGraphAsymmErrors(Int_t(vx.size()), &vx[0], &vy[0], &vexl[0],
-                                &vexh[0], &veyl[0], &veyh[0]);
-    s.g->SetMarkerStyle(kChannelMarker[c % 4]);
-    s.g->SetMarkerColor(kChannelColor[c % 4]);
-    s.g->SetLineColor(kChannelColor[c % 4]);
-    s.label = rs.size() > 1 ? "Present Work " + Label(*r.ch) : "Present Work";
-    measured.push_back(s);
+    // A predicted channel closed over every strip has no points; its curves
+    // still go on.
+    if (!vx.empty()) {
+      Series s;
+      s.g = new TGraphAsymmErrors(Int_t(vx.size()), &vx[0], &vy[0], &vexl[0],
+                                  &vexh[0], &veyl[0], &veyh[0]);
+      s.g->SetMarkerStyle(prediction ? 24 + (c % 4) : kChannelMarker[c % 4]);
+      s.g->SetMarkerColor(kChannelColor[c % 4]);
+      s.g->SetLineColor(kChannelColor[c % 4]);
+      s.label =
+          rs.size() > 1 ? points_label + " " + Label(*r.ch) : points_label;
+      measured.push_back(s);
+    }
     const std::vector<std::vector<Double_t>> &ref = r.ch->reference_xs;
     if (!ref.empty()) {
       std::vector<Double_t> rx, ry, rexl, rexh, rey;
@@ -1182,24 +1199,39 @@ void CrossSection::Draw(const std::vector<const ChannelResult *> &rs,
     }
     // Hauser-Feshbach prediction, if talys-xs wrote one, one colour per
     // model; combined figure: first per channel only, in its colour.
+    // A combined prediction names the model once, in the legend's header.
     for (Int_t m = 0; m < Int_t(r.talys.size()); m++) {
       if (rs.size() > 1 && m > 0)
         break;
-      curves.push_back(std::make_pair(
-          r.talys[m].axn, rs.size() > 1 ? r.talys[m].label + " " + Label(*r.ch)
-                                        : r.talys[m].label));
+      TString curve_label = r.talys[m].label;
+      if (rs.size() > 1)
+        curve_label =
+            prediction ? Label(*r.ch) : r.talys[m].label + " " + Label(*r.ch);
+      curves.push_back(std::make_pair(r.talys[m].axn, curve_label));
     }
   }
-  if (measured.empty())
+  if (!prediction && measured.empty())
     return;
+  if (prediction) {
+    ExtendPredictionFrame(curves, fx_lo, fx_hi, fy_lo, fy_hi);
+    if (!(fy_hi > 0.0)) {
+      std::cerr << "cross-section: no TALYS curve is positive over strips "
+                << X.XS_STRIP_MIN << ".." << X.XS_STRIP_MAX << "; no figure "
+                << name << std::endl;
+      return;
+    }
+  }
+  const Double_t frame_y_lo =
+      prediction ? TMath::Max(0.5 * fy_lo, X.PREDICTION_SIGMA_FLOOR_MB)
+                 : 0.5 * fy_lo;
   TCanvas *c = PlottingUtils::GetConfiguredCanvas(kTRUE);
-  TH1F *frame =
-      c->DrawFrame(fx_lo - 0.4, 0.5 * fy_lo, fx_hi + 0.4, 3.0 * fy_hi);
+  // Never below zero energy: a prediction's last strip can be where the beam
+  // stops.
+  TH1F *frame = c->DrawFrame(TMath::Max(0.0, fx_lo - 0.4), frame_y_lo,
+                             fx_hi + 0.4, 3.0 * fy_hi);
   // No title: the caption names the reaction.
   frame->SetTitle(Form(";%s [MeV];#sigma [mb]",
-                       Constants::cfg.CROSS_SECTION_CONFIG.EFFECTIVE_ENERGY
-                           ? "E_{c.m.,eff}"
-                           : "E_{c.m.}"));
+                       X.EFFECTIVE_ENERGY ? "E_{c.m.,eff}" : "E_{c.m.}"));
   // Curves first so the points sit on top, and only over the frame's
   // energies.
   std::vector<std::pair<TGraph *, TString>> drawn;
@@ -1220,8 +1252,44 @@ void CrossSection::Draw(const std::vector<const ChannelResult *> &rs,
     published[k].g->Draw("P SAME");
   for (Int_t k = 0; k < Int_t(measured.size()); k++)
     measured[k].g->Draw("P SAME");
+  // A one-channel prediction names each strip under its point; the combined
+  // figure stays unlabelled.
+  if (prediction && rs.size() == 1) {
+    TLatex strip_label;
+    strip_label.SetTextAlign(23); // centred, top
+    strip_label.SetTextSize(0.03);
+    strip_label.SetTextColor(kGray + 2);
+    const std::vector<Point> &first = rs[0]->points;
+    for (Int_t i = 0; i < Int_t(first.size()); i++) {
+      const Double_t y = 0.3 * first[i].sigma;
+      if (y > frame_y_lo)
+        strip_label.DrawLatex(first[i].e_eff, y, Form("%d", first[i].reac));
+    }
+  }
   // Bottom right is the one empty corner: the excitation function climbs to
-  // the upper right and the reference table starts at the lower left.
+  // the upper right and the reference table starts at the lower left. Several
+  // predicted channels fill the middle with weaker curves, so their legend
+  // is narrower: the model once as its header, one entry for the strips'
+  // points, each curve by its channel.
+  const Bool_t compact = prediction && rs.size() > 1;
+  if (compact) {
+    const Int_t n_entries =
+        1 + (measured.empty() ? 0 : 1) + Int_t(drawn.size());
+    TLegend *leg =
+        PlottingUtils::AddLegend(0.50, 0.89, 0.16, 0.18 + 0.048 * n_entries);
+    leg->SetHeader(rs[0]->talys[0].label);
+    // A narrower symbol column, so the strips' label fits the narrow box.
+    leg->SetMargin(0.15);
+    if (!measured.empty())
+      leg->AddEntry(measured[0].g, points_label, "pe");
+    for (Int_t k = 0; k < Int_t(drawn.size()); k++)
+      leg->AddEntry(drawn[k].first, drawn[k].second, "l");
+    leg->Draw();
+    StampPreliminary(c);
+    Plots::SaveFigure(c, name, "cross_section", PlotSaveOptions::kLOG);
+    delete c;
+    return;
+  }
   const Int_t n_entries =
       Int_t(measured.size() + published.size() + drawn.size());
   TLegend *leg =
@@ -1723,10 +1791,8 @@ void CrossSection::DrawFit(const ChannelResult &r, const TString &name) const {
   delete pads.c;
 }
 
-Bool_t CrossSection::RunChannel(const CrossSectionChannel &ch,
-                                ChannelResult &out) {
+Bool_t CrossSection::ExitsParse(const CrossSectionChannel &ch) const {
   const CrossSectionConfig &X = Constants::cfg.CROSS_SECTION_CONFIG;
-  out.ch = &ch;
   for (Int_t k = 0; k < Int_t(ch.talys_exits.size()); k++) {
     Int_t z = 0, a = 0;
     if (!ExitResidue(ch.talys_exits[k], X.BEAM_Z, X.BEAM_A, z, a)) {
@@ -1749,6 +1815,15 @@ Bool_t CrossSection::RunChannel(const CrossSectionChannel &ch,
       return kFALSE;
     }
   }
+  return kTRUE;
+}
+
+Bool_t CrossSection::RunChannel(const CrossSectionChannel &ch,
+                                ChannelResult &out) {
+  const CrossSectionConfig &X = Constants::cfg.CROSS_SECTION_CONFIG;
+  out.ch = &ch;
+  if (!ExitsParse(ch))
+    return kFALSE;
   if (!talys_raw_.empty() && ch.talys_exits.empty()) {
     std::cerr << "cross-section: channel " << ch.name
               << ": TALYS models are declared but the channel names no exits"
@@ -1838,6 +1913,179 @@ Bool_t CrossSection::RunChannel(const CrossSectionChannel &ch,
   return kTRUE;
 }
 
+void CrossSection::ExtendPredictionFrame(
+    const std::vector<std::pair<TGraph *, TString>> &curves, Double_t &x_lo,
+    Double_t &x_hi, Double_t &y_lo, Double_t &y_hi) const {
+  const CrossSectionConfig &X = Constants::cfg.CROSS_SECTION_CONFIG;
+  Double_t first_in = 0.0, first_out = 0.0, last_in = 0.0, last_out = 0.0;
+  StripEnergies(X.XS_STRIP_MIN, first_in, first_out);
+  StripEnergies(X.XS_STRIP_MAX, last_in, last_out);
+  x_lo = TMath::Min(x_lo, TMath::Max(0.0, last_out));
+  x_hi = TMath::Max(x_hi, first_in);
+  for (Int_t k = 0; k < Int_t(curves.size()); k++) {
+    const TGraph *g = curves[k].first;
+    for (Int_t p = 0; p < g->GetN(); p++) {
+      const Double_t e = g->GetX()[p], sigma = g->GetY()[p];
+      if (e < x_lo || e > x_hi || !(sigma > 0.0))
+        continue;
+      y_lo = TMath::Min(y_lo, sigma);
+      y_hi = TMath::Max(y_hi, sigma);
+    }
+  }
+}
+
+Bool_t CrossSection::PredictedPoint(const std::vector<TalysCurve> &talys,
+                                    Int_t reac, Point &pt) const {
+  const Bool_t use_eff = Constants::cfg.CROSS_SECTION_CONFIG.EFFECTIVE_ENERGY;
+  Double_t e_in = 0.0, e_out = 0.0;
+  StripEnergies(reac, e_in, e_out);
+  e_in = TMath::Max(0.0, e_in);
+  e_out = TMath::Max(0.0, e_out);
+  Bool_t covered = kFALSE;
+  const Double_t sigma = StripAverage(talys[0], e_out, e_in, covered);
+  if (!(sigma > 0.0))
+    return kFALSE;
+  pt.reac = reac;
+  pt.e_in = e_in;
+  pt.e_out = e_out;
+  pt.e_eff =
+      use_eff ? EffectiveEnergy(&talys[0], e_out, e_in) : 0.5 * (e_in + e_out);
+  pt.e_eff_lo = pt.e_eff_hi = pt.e_eff;
+  for (Int_t m = 1; use_eff && m < Int_t(talys.size()); m++) {
+    const Double_t e = EffectiveEnergy(&talys[m], e_out, e_in);
+    pt.e_eff_lo = TMath::Min(pt.e_eff_lo, e);
+    pt.e_eff_hi = TMath::Max(pt.e_eff_hi, e);
+  }
+  pt.n_tag = 0.0;
+  pt.n_reac = 0.0;
+  pt.n_denom = 0.0;
+  pt.sub_frac = 0.0;
+  pt.sub_frac_err = 0.0;
+  pt.sigma = sigma;
+  pt.sys = 0.0;
+  pt.stat_lo = 0.0;
+  pt.stat_hi = 0.0;
+  return kTRUE;
+}
+
+/// A strip the beam stops in reports from zero energy up; one wholly past
+/// where the beam stops reports nothing above zero, and so zero.
+void CrossSection::PrintPrediction(const ChannelResult &r) const {
+  const CrossSectionConfig &X = Constants::cfg.CROSS_SECTION_CONFIG;
+  const Double_t beam_ions =
+      X.PREDICTION_BEAM_PPS * X.PREDICTION_BEAM_HOURS * 3600.0;
+  const Bool_t with_counts = beam_ions > 0.0;
+  std::cout << std::endl
+            << "  " << r.ch->name << " " << Label(*r.ch)
+            << ": TALYS only, nothing measured" << std::endl;
+  if (with_counts)
+    std::cout << Form("  expected reactions: %.3g beam ions/s for %.0f h "
+                      "(%.3e ions), no detection efficiency",
+                      X.PREDICTION_BEAM_PPS, X.PREDICTION_BEAM_HOURS, beam_ions)
+              << std::endl;
+  TString header = Form("  strip   E_cm range [MeV]  %s",
+                        X.EFFECTIVE_ENERGY ? "E_cm,eff" : "E_cm,mid");
+  for (Int_t m = 0; m < Int_t(r.talys.size()); m++) {
+    std::cout << Form("    m%d: %s", m, r.talys[m].label.Data()) << std::endl;
+    header += Form("   m%d sigma [mb]  m%d per ion", m, m);
+    if (with_counts)
+      header += Form("  m%d reactions", m);
+  }
+  std::cout << header << std::endl;
+  Bool_t any_uncovered = kFALSE;
+  std::vector<Double_t> total(r.talys.size(), 0.0);
+  for (Int_t reac = X.XS_STRIP_MIN; reac <= X.XS_STRIP_MAX; reac++) {
+    Double_t e_in = 0.0, e_out = 0.0;
+    StripEnergies(reac, e_in, e_out);
+    e_in = TMath::Max(0.0, e_in);
+    e_out = TMath::Max(0.0, e_out);
+    Point pt;
+    const Bool_t has_point = PredictedPoint(r.talys, reac, pt);
+    TString row = Form("  %5d   %6.3f - %6.3f   ", reac, e_out, e_in);
+    row += has_point ? Form("%8.3f", pt.e_eff) : "       -";
+    for (Int_t m = 0; m < Int_t(r.talys.size()); m++) {
+      Bool_t covered = kFALSE;
+      const Double_t sigma = StripAverage(r.talys[m], e_out, e_in, covered);
+      const Double_t per_ion = sigma * kCm2PerMb * areal_;
+      row += Form("  %13.4e  %11.4e%s", sigma, per_ion, covered ? " " : "*");
+      if (with_counts)
+        row += Form("  %12.4g", per_ion * beam_ions);
+      total[m] += per_ion * beam_ions;
+      any_uncovered = any_uncovered || !covered;
+    }
+    std::cout << row << std::endl;
+  }
+  if (with_counts) {
+    TString line =
+        Form("  strips %d-%d in all:", X.XS_STRIP_MIN, X.XS_STRIP_MAX);
+    for (Int_t m = 0; m < Int_t(r.talys.size()); m++)
+      line += Form("  m%d %.4g", m, total[m]);
+    std::cout << line << " reactions" << std::endl;
+  }
+  if (any_uncovered)
+    std::cout << "  * TALYS was not run over the whole strip; rerun talys-xs"
+              << std::endl;
+}
+
+Bool_t CrossSection::RunPrediction() {
+  const CrossSectionConfig &X = Constants::cfg.CROSS_SECTION_CONFIG;
+  if (!LoadBeam())
+    return kFALSE;
+  SetGasDensity();
+  LoadTalys();
+  if (talys_raw_.empty()) {
+    std::cerr << "cross-section: PREDICTION_ONLY draws the TALYS curves and "
+                 "root_files/talys/talys_xs.root has none; run talys-xs first"
+              << std::endl;
+    return kFALSE;
+  }
+  const TString model = BeamEnergies::StoppingModel(BeamEnergies::SimPath());
+  if (model == "srim")
+    beam_stopping_ = "SRIM";
+  else if (model == "mean")
+    beam_stopping_ = "catima/SRIM mean";
+  else
+    beam_stopping_ = model;
+  std::cout << "cross-section: prediction only (PREDICTION_ONLY), beam from "
+            << BeamEnergies::SimPath() << ", stopping "
+            << (model.Length() > 0 ? model : TString("not recorded"))
+            << std::endl;
+  std::cout << Form("  gas %.0f Torr at %.0f K -> %.4e target atoms/cm^3; "
+                    "strip %.3f cm -> %.4e atoms/cm^2",
+                    X.GAS_PRESSURE_TORR, kGasTemperatureK, n_gas_,
+                    kStripLengthCm, areal_)
+            << std::endl;
+  std::vector<ChannelResult> results(X.CHANNELS.size());
+  std::vector<const ChannelResult *> done;
+  for (Int_t c = 0; c < Int_t(X.CHANNELS.size()); c++) {
+    const CrossSectionChannel &ch = X.CHANNELS[c];
+    ChannelResult &r = results[c];
+    r.ch = &ch;
+    if (!ExitsParse(ch))
+      continue;
+    r.talys = ExitCurves(ch, ch.talys_exits, "the channel:");
+    if (r.talys.empty()) {
+      std::cerr << "cross-section: channel " << ch.name
+                << ": no model has any of its exits" << std::endl;
+      continue;
+    }
+    for (Int_t reac = X.XS_STRIP_MIN; reac <= X.XS_STRIP_MAX; reac++) {
+      Point pt;
+      if (PredictedPoint(r.talys, reac, pt))
+        r.points.push_back(pt);
+    }
+    PrintPrediction(r);
+    std::vector<const ChannelResult *> one(1, &r);
+    Draw(one, "cross_section_" + ch.name + TagSuffix());
+    done.push_back(&r);
+  }
+  if (done.empty())
+    return kFALSE;
+  if (done.size() > 1)
+    Draw(done, "cross_section" + TagSuffix());
+  return kTRUE;
+}
+
 Bool_t CrossSection::Run() {
   const CrossSectionConfig &X = Constants::cfg.CROSS_SECTION_CONFIG;
   const StripSumScatterConfig &C = Constants::cfg.STRIP_SUM_SCATTER_CONFIG;
@@ -1853,6 +2101,8 @@ Bool_t CrossSection::Run() {
               << std::endl;
     return kFALSE;
   }
+  if (X.PREDICTION_ONLY)
+    return RunPrediction();
   if (!LoadCache() || !LoadBeam())
     return kFALSE;
 

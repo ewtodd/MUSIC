@@ -61,7 +61,11 @@ public:
    *
    * Produces the table, the comparison against published values, one figure per
    * channel, and — when more than one channel is configured — the combined
-   * figure.
+   * figure. With `CrossSectionConfig::PREDICTION_ONLY` there is nothing
+   * measured: the figures carry the TALYS curves and the point each strip
+   * would give, and the table gives each strip's energies, strip-averaged
+   * cross sections, reactions per beam ion, and expected reactions for the
+   * configured beam.
    *
    * @return `kFALSE` when a prerequisite is missing, with the reason printed.
    */
@@ -181,6 +185,33 @@ private:
 
   Bool_t LoadCache();
   Bool_t LoadBeam();
+  // The target atoms per cm^3 at the fill conditions and per cm^2 across one
+  // strip (n_gas_, areal_).
+  void SetGasDensity();
+
+  // CrossSectionConfig::PREDICTION_ONLY: every channel's TALYS curves with the
+  // point each strip would give, its strip table, and its figure; reads no
+  // scatter cache or region cut.
+  Bool_t RunPrediction();
+  // The point a strip would give if the first model were right: its
+  // strip-averaged cross section at its effective energy, with the strip's
+  // extent and the models' spread in that energy as the energy error. kFALSE
+  // when the model gives nothing across the strip.
+  Bool_t PredictedPoint(const std::vector<TalysCurve> &talys, Int_t reac,
+                        Point &pt) const;
+  // A prediction's table: per strip its centre-of-mass energies, each model's
+  // strip-averaged cross section, the reactions per beam ion, and with a
+  // beam configured the expected reactions.
+  void PrintPrediction(const ChannelResult &r) const;
+  // Widen a prediction figure's frame to the energies the reported strips
+  // span and to the curves over them.
+  void
+  ExtendPredictionFrame(const std::vector<std::pair<TGraph *, TString>> &curves,
+                        Double_t &x_lo, Double_t &x_hi, Double_t &y_lo,
+                        Double_t &y_hi) const;
+  // kFALSE, with the reason printed, when an exit or subtracted exit of the
+  // channel does not name light particles.
+  Bool_t ExitsParse(const CrossSectionChannel &ch) const;
 
   // Every residual-production graph of every model in
   // root_files/talys/talys_xs.root, keyed by model then (Z, A); with a
@@ -311,6 +342,9 @@ private:
   Long64_t n_seen_ = 0, n_beam_ = 0;
   Double_t n_gas_ = 0.0, areal_ = 0.0;
   Double_t dE_[18], e_strip0_ = 0.0, cm_frac_ = 0.0, e_mid_[17];
+  // How the beam simulation's stopping was computed, for a prediction's
+  // legend ("SRIM", "catima", "catima/SRIM mean"); empty when unrecorded.
+  TString beam_stopping_;
   std::vector<TString> talys_labels_;
   std::vector<std::map<std::pair<Int_t, Int_t>, TGraph *>> talys_raw_;
   // The subtraction grid's runs (g0, g1, ...), when one is configured.

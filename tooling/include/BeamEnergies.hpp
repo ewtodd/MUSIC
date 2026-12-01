@@ -57,6 +57,19 @@ Bool_t Profile(const TString &path, Double_t *dE, Double_t &e_strip0);
  */
 Double_t LabAtStrip(const Double_t *dE, Double_t e_strip0, Int_t reac);
 
+/**
+ * @brief The stopping model a beam simulation ran with.
+ *
+ * Read from the `stopping_model = "..."` line of the file's
+ * `metadata/resolved_configuration`, which Remix-MUSIC-Sim writes.
+ *
+ * @param path Beam simulation file, normally from SimPath().
+ *
+ * @return `"srim"`, `"catima"` or `"mean"` as the file records it; empty when
+ *         the file or the line is missing.
+ */
+TString StoppingModel(const TString &path);
+
 /// @brief Centre-of-mass energy fraction for this dataset's reaction.
 /// @return `A_t / (A_b + A_t)`, from the dataset's configuration. Multiply a
 ///         lab energy by this to get the centre-of-mass energy.

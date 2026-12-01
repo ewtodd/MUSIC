@@ -4,7 +4,10 @@
 #include "RemixSim.hpp"
 #include <TFile.h>
 #include <TLeaf.h>
+#include <TObjString.h>
 #include <TTree.h>
+#include <sstream>
+#include <string>
 
 namespace BeamEnergies {
 
@@ -58,6 +61,30 @@ Double_t LabAtStrip(const Double_t *dE, Double_t e_strip0, Int_t reac) {
   for (Int_t s = 0; s < reac; s++)
     e -= dE[s];
   return e;
+}
+
+TString StoppingModel(const TString &path) {
+  TFile f(path, "READ");
+  if (f.IsZombie())
+    return "";
+  TObjString *resolved =
+      dynamic_cast<TObjString *>(f.Get("metadata/resolved_configuration"));
+  if (!resolved)
+    return "";
+  std::istringstream lines(resolved->GetString().Data());
+  std::string line;
+  while (std::getline(lines, line)) {
+    TString text(line.c_str());
+    text = text.Strip(TString::kLeading);
+    if (!text.BeginsWith("stopping_model"))
+      continue;
+    const Ssiz_t open = text.Index("\"");
+    const Ssiz_t close = text.Last('"');
+    if (open == kNPOS || close <= open)
+      return "";
+    return TString(text(open + 1, close - open - 1));
+  }
+  return "";
 }
 
 Double_t CmFraction() {

@@ -3,6 +3,7 @@
 Int_t TargetGasA(TargetGas gas) {
   switch (gas) {
   case kHELIUM:
+  case kHELIUM_CO2_10:
     return 4;
   }
   return 0;
@@ -12,6 +13,9 @@ Double_t TargetGasAtomsPerMolecule(TargetGas gas) {
   switch (gas) {
   case kHELIUM:
     return 1.0;
+  case kHELIUM_CO2_10:
+    // Mole fraction equals volume fraction for an ideal gas.
+    return 0.9;
   }
   return 0.0;
 }
@@ -61,6 +65,10 @@ void CrossSectionConfig::SetDefaults() {
   FELDMAN_COUSINS_MAX_COUNT = 50;
   EFFECTIVE_ENERGY = kTRUE;
   PRELIMINARY = kFALSE;
+  PREDICTION_ONLY = kFALSE;
+  PREDICTION_SIGMA_FLOOR_MB = 0.0;
+  PREDICTION_BEAM_PPS = 0.0;
+  PREDICTION_BEAM_HOURS = 0.0;
   EPOCHS.clear();
 
   CHANNELS.clear();

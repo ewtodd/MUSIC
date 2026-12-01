@@ -41,7 +41,11 @@ These operate on the pipeline's output ROOT files, and are all in
 - **`preprocess-sol`** — the SOL-processing tool: splits `.sol` files into
   time chunks and decodes them to raw-hit ROOT files.
 - **`cross-section`** — the absolute cross section per reaction strip from the
-  tagged counts and the region cut, with the cross-section figures.
+  tagged counts and the region cut, with the cross-section figures. A dataset
+  with nothing measured yet (`CROSS_SECTION_CONFIG.PREDICTION_ONLY`, e.g. the
+  36Ar proposal) gets the same figures with the TALYS curves and the point
+  each strip would give, and a per-strip table of predicted cross sections,
+  reactions per beam ion, and expected reactions for a configured beam.
 - **`talys-xs`** — runs TALYS for each configured model over the strips'
   energies and writes the residual channels to `root_files/talys/`.
 
