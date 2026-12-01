@@ -1435,6 +1435,10 @@ TString StripSumScatter::BuildFingerprint(const FileSet::GateGroups &groups) {
       " req[s0=%d,s17=%d]",
       Int_t(!Constants::cfg.IGNORE_STRIP_0 && Constants::cfg.REQUIRE_STRIP_0),
       Int_t(!Constants::cfg.IGNORE_STRIP_17));
+  // The events were built under the looser completeness: only stamped when
+  // on, so the default leaves existing caches valid.
+  if (Constants::cfg.COMPLETENESS_STRIP_TOTAL)
+    s += " total";
   // The pure-beam entrance ellipse decides the beam sample and its widths.
   s += Form(" one=%d",
             Int_t(Constants::cfg.STRIP_SUM_SCATTER_CONFIG.TAG_RESOLVE));

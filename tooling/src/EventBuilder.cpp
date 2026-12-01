@@ -119,18 +119,26 @@ void EventBuilder::AssignHit(EventState &e, PerChannelData *pc,
   e.hits[slot]++;
 }
 
-// The same first event-level cut as the analysis (AllStripsFired), so no
-// half-read event reaches the beam-gate fits.
+// Completeness at build time, so no half-read event reaches the beam-gate
+// fits.
 Bool_t EventBuilder::CheckEventComplete(const EventState &e) {
   if (!Constants::cfg.IGNORE_STRIP_0 && Constants::cfg.REQUIRE_STRIP_0 &&
       e.strip0dE == 0)
     return kFALSE;
   if (!Constants::cfg.IGNORE_STRIP_17 && e.strip17dE == 0)
     return kFALSE;
+  const Bool_t require_total = Constants::cfg.COMPLETENESS_STRIP_TOTAL;
   for (Int_t strip = 1; strip <= 16; strip++) {
-    const Int_t v =
-        (strip % 2) != 0 ? e.leftdE[strip - 1] : e.rightdE[strip - 1];
-    if (v == 0)
+    if (require_total) {
+      if (e.Total(strip) == 0)
+        return kFALSE;
+      continue;
+    }
+    // Odd strips are long at the left end, even strips at the right.
+    const Bool_t long_end_is_left = (strip % 2) != 0;
+    const Int_t long_end =
+        long_end_is_left ? e.leftdE[strip - 1] : e.rightdE[strip - 1];
+    if (long_end == 0)
       return kFALSE;
   }
   return kTRUE;

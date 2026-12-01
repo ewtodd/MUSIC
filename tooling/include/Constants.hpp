@@ -596,6 +596,16 @@ public:
   /// costs two thirds of the statistics for a strip no tag condition reads.
   /// Moot when IGNORE_STRIP_0 is set.
   Bool_t REQUIRE_STRIP_0;
+  /// What EventBuilder's CheckEventComplete requires of strips 1-16. Off (the
+  /// default), the long end of every strip must have fired: stricter than the
+  /// analysis' all-strips cut (AllStripsFired), which needs only the strip's
+  /// left + right total, so an event whose charge on some strip fell wholly
+  /// on the short end (a residue off axis) is dropped at build time. On, the
+  /// build requires the total, as the all-strips cut does. A systematic
+  /// variant; it changes the events written, so it takes a full re-run with
+  /// SKIP_EXISTING off. On, it is stamped into strip-sum-scatter's
+  /// fingerprint, so the scatter cache refills.
+  Bool_t COMPLETENESS_STRIP_TOTAL;
 
   Bool_t HAS_CATHODE;
   Bool_t HAS_GRID;

@@ -132,10 +132,13 @@ public:
                         UInt_t flags, DedupStrategy strategy);
   /**
    * @brief Whether an event has everything required to be written out: the
-   *        long end of every split strip, plus strip 17 unless
+   *        long end of every split strip (its left + right total with
+   *        `COMPLETENESS_STRIP_TOTAL`), plus strip 17 unless
    *        `IGNORE_STRIP_17`, and strip 0 unless `IGNORE_STRIP_0` or
-   *        `REQUIRE_STRIP_0` off says the dataset does without it. The same
-   *        condition as the analysis' first event-level cut.
+   *        `REQUIRE_STRIP_0` off says the dataset does without it. The long
+   *        end is stricter than the analysis' first event-level cut
+   *        (StripSumScatter::AllStripsFired, on the total); the total matches
+   *        it.
    * @param e Event to test.
    * @return `kTRUE` if it is complete.
    */

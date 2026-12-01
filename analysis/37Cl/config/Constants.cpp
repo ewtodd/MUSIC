@@ -70,6 +70,7 @@ void InitDatasetConfig() {
   gInstance.IGNORE_STRIP_0 = kTRUE;
   gInstance.REQUIRE_STRIP_0 = kFALSE;
   gInstance.IGNORE_STRIP_17 = kTRUE;
+  gInstance.COMPLETENESS_STRIP_TOTAL = kFALSE;
   gInstance.BEAM_GATE_NSIGMA = 3.0;
 
   gInstance.SIM_BEAM_FILE = "traces_37Cl_beam.root";
