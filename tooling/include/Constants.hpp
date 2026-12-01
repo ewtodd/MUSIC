@@ -434,6 +434,17 @@ struct CrossSectionConfig {
   Int_t XS_STRIP_MIN;
   Int_t XS_STRIP_MAX;
 
+  /// Last strip of a control region past XS_STRIP_MAX: strips the beam
+  /// crosses wholly below the channel's threshold, where no tag can be the
+  /// channel's reaction. Their tags are reported against what TALYS predicts
+  /// there for the subtracted exits, giving the measured rate at which those
+  /// exits pass the selection. That rate then sets a data-driven subtraction
+  /// and the background of a Currie detection test on every measured strip.
+  /// Control strips never enter the cross section, its figure, or its fit.
+  /// 0 for none; the fill must tag out to this strip
+  /// (StripSumScatterConfig::REACTION_STRIP_MAX).
+  Int_t CONTROL_STRIP_MAX;
+
   /// Statistical error on a strip's count. Below this count the 68.27 percent
   /// Feldman-Cousins interval on the Poisson mean (asymmetric, never below
   /// zero, an upper limit at zero counts); at or above it, root-N. There is

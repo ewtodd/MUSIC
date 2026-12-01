@@ -57,6 +57,7 @@ void CrossSectionConfig::SetDefaults() {
 
   XS_STRIP_MIN = 3;
   XS_STRIP_MAX = 15;
+  CONTROL_STRIP_MAX = 0;
   FELDMAN_COUSINS_MAX_COUNT = 50;
   EFFECTIVE_ENERGY = kTRUE;
   PRELIMINARY = kFALSE;

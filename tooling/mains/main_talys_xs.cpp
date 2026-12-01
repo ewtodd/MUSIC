@@ -51,8 +51,9 @@
 namespace {
 
 // Grid step and the margin past the reported strips' energies. TALYS is
-// cheap at these energies, so the grid errs on the fine side.
-const Double_t kEcmStep = 0.25;
+// cheap at these energies, so the grid errs on the fine side: fine enough
+// that an exit's threshold lies within one step of its first positive point.
+const Double_t kEcmStep = 0.05;
 const Double_t kEcmMargin = 1.0;
 
 // One TALYS residual-production file: E [MeV] and xs [mb] rows after the

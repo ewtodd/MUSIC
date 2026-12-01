@@ -92,13 +92,19 @@ public:
   static TString SubtractedLabel(const CrossSectionChannel &ch);
 
 private:
+  /// A model's summed exits: the positive points only, and the energy range
+  /// TALYS was run over. Below the first positive point and inside that range
+  /// the cross section is zero (the exit's threshold), not unknown.
   struct TalysCurve {
     TString label;
     TGraph *axn;
+    Double_t e_lo = 0.0, e_hi = 0.0; // E_cm [MeV]
   };
   struct Point {
     Int_t reac;
     Double_t e_in, e_out, e_eff, e_eff_lo, e_eff_hi; // E_cm [MeV]
+    /// Tagged (in-region) count before the subtraction.
+    Double_t n_tag;
     Double_t n_reac, n_denom;
     /// Fraction removed from the tagged count and half its model spread.
     Double_t sub_frac, sub_frac_err;
@@ -108,6 +114,15 @@ private:
     Double_t stat_lo, stat_hi;
     Double_t ErrLo() const; ///< stat_lo and sys in quadrature
     Double_t ErrHi() const; ///< stat_hi and sys in quadrature
+  };
+  /// A control strip (CrossSectionConfig::CONTROL_STRIP_MAX): its tags, the
+  /// beam reaching it, and for every subtraction model the strip-averaged
+  /// cross sections of the kept and the subtracted exits [mb].
+  struct ControlPoint {
+    Int_t reac;
+    Double_t e_in, e_out; // E_cm [MeV]
+    Double_t n_tag, n_denom;
+    std::vector<Double_t> keep_avg, drop_avg;
   };
   struct ChannelResult {
     const CrossSectionChannel *ch;
@@ -120,6 +135,7 @@ private:
     /// talys_sub.
     std::vector<TalysCurve> grid, grid_sub;
     std::vector<Point> points;
+    std::vector<ControlPoint> controls;
   };
   /// Fit components, with kept exits before subtracted exits.
   struct FitComponents {
@@ -189,6 +205,24 @@ private:
                const std::vector<TalysCurve> &talys,
                const std::vector<TalysCurve> &sub_keep,
                const std::vector<TalysCurve> &sub_drop, Int_t reac, Point &pt);
+
+  // The strip's entrance and exit centre-of-mass energies [MeV].
+  void StripEnergies(Int_t reac, Double_t &e_in, Double_t &e_out) const;
+
+  // One control strip's counts and model averages, or kFALSE (with a printed
+  // reason) when the cache or the cuts do not reach it. Kept and subtracted
+  // curves are paired by label.
+  Bool_t ControlStrip(const CrossSectionChannel &ch,
+                      const std::vector<TalysCurve> &sub_keep,
+                      const std::vector<TalysCurve> &sub_drop, Int_t reac,
+                      ControlPoint &cp);
+
+  // The control-region report: the rate at which the subtracted exits pass
+  // the selection, and on every measured strip the cross section with the
+  // subtracted share scaled, with the control-measured subtraction, and a
+  // Currie detection test against the control-measured background.
+  void ReportControls(const ChannelResult &r,
+                      const std::vector<TalysCurve> &sub_drop) const;
   void CompareReference(const ChannelResult &r) const;
 
   // The figure for these channels; name is the file's basename.
@@ -253,7 +287,8 @@ private:
   static Long64_t ReadCount(TFile &f, const char *name, Bool_t &ok);
   static TGraph *Clipped(TGraph *g, Double_t e_lo, Double_t e_hi);
   static Double_t Interpolated(TGraph *g, Double_t e);
-  static Double_t EffectiveEnergy(TGraph *axn, Double_t e_out, Double_t e_in);
+  static Double_t EffectiveEnergy(const TalysCurve *curve, Double_t e_out,
+                                  Double_t e_in);
   static TCutG *ScaledCut(TCutG *cut, Double_t scale);
   static Double_t CountInCut(TH2F *scatter, TCutG *cut, Double_t scale);
   static Double_t Enclosed(Double_t nsigma);
@@ -274,9 +309,10 @@ private:
                                      const std::vector<TalysCurve> &talys_sub,
                                      Double_t e_out, Double_t e_in,
                                      Double_t &spread, TString &range);
-  // Average a TALYS curve across a strip; covered reports grid coverage.
-  static Double_t StripAverage(TGraph *g, Double_t e_out, Double_t e_in,
-                               Bool_t &covered);
+  // Average a TALYS curve across a strip, zero below its threshold; covered
+  // reports whether TALYS was run over the whole strip.
+  static Double_t StripAverage(const TalysCurve &curve, Double_t e_out,
+                               Double_t e_in, Bool_t &covered);
 
   TFile *cache_ = nullptr;
   Long64_t n_seen_ = 0, n_beam_ = 0;

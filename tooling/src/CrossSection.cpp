@@ -257,17 +257,22 @@ TGraph *CrossSection::Clipped(TGraph *g, Double_t e_lo, Double_t e_hi) {
 /// shape enters: a constant factor on sigma cancels. Evaluated in the
 /// equivalent form (s1 + s2) / (2 (sqrt((s1^2 + s2^2)/2) + s2)) for the
 /// fraction of dE, which has no 0/0 at sigma_1 = sigma_2 and gives the
-/// midpoint there. The midpoint when there is no curve, the strip lies
-/// outside it, or the model gives no positive cross section at either edge.
-Double_t CrossSection::EffectiveEnergy(TGraph *axn, Double_t e_out,
+/// midpoint there. A strip that straddles the threshold has sigma_2 = 0. The
+/// midpoint when there is no curve, the strip lies outside the energies
+/// TALYS was run over, or the model gives no positive cross section at
+/// either edge.
+Double_t CrossSection::EffectiveEnergy(const TalysCurve *curve, Double_t e_out,
                                        Double_t e_in) {
   const Double_t mid = 0.5 * (e_out + e_in);
-  if (!axn || axn->GetN() < 2)
+  if (!curve || !curve->axn || curve->axn->GetN() < 2)
     return mid;
   const Double_t lo = TMath::Min(e_out, e_in), hi = TMath::Max(e_out, e_in);
-  if (lo < axn->GetX()[0] || hi > axn->GetX()[axn->GetN() - 1])
+  if (lo < curve->e_lo || hi > curve->e_hi)
     return mid;
-  const Double_t s1 = axn->Eval(hi), s2 = axn->Eval(lo);
+  TGraph *axn = curve->axn;
+  const Double_t first = axn->GetX()[0];
+  const Double_t s1 = hi < first ? 0.0 : axn->Eval(hi);
+  const Double_t s2 = lo < first ? 0.0 : axn->Eval(lo);
   if (s1 < 0.0 || s2 < 0.0 || s1 + s2 <= 0.0)
     return mid;
   const Double_t frac =
@@ -555,6 +560,9 @@ CrossSection::ExitCurves(const CrossSectionChannel &ch,
     TalysCurve c;
     c.label = labels[m];
     c.axn = new TGraph(Int_t(tx.size()), &tx[0], &ty[0]);
+    // The run's range includes its zero points, below the exit's threshold.
+    c.e_lo = sum.begin()->first;
+    c.e_hi = sum.rbegin()->first;
     curves.push_back(c);
   }
   if (grid)
@@ -567,16 +575,16 @@ CrossSection::ExitCurves(const CrossSectionChannel &ch,
   return curves;
 }
 
-Double_t CrossSection::StripAverage(TGraph *g, Double_t e_out, Double_t e_in,
-                                    Bool_t &covered) {
+Double_t CrossSection::StripAverage(const TalysCurve &curve, Double_t e_out,
+                                    Double_t e_in, Bool_t &covered) {
   const Double_t lo = TMath::Min(e_out, e_in), hi = TMath::Max(e_out, e_in);
-  covered = g && g->GetN() >= 2 && lo >= g->GetX()[0] &&
-            hi <= g->GetX()[g->GetN() - 1];
+  covered = curve.axn && curve.axn->GetN() >= 2 && lo >= curve.e_lo &&
+            hi <= curve.e_hi;
   const Int_t n_sub = 200;
   Double_t sum = 0.0;
   for (Int_t k = 0; k <= n_sub; k++) {
     const Double_t e = lo + (hi - lo) * Double_t(k) / Double_t(n_sub);
-    sum += ((k == 0 || k == n_sub) ? 0.5 : 1.0) * Interpolated(g, e);
+    sum += ((k == 0 || k == n_sub) ? 0.5 : 1.0) * Interpolated(curve.axn, e);
   }
   return sum / Double_t(n_sub);
 }
@@ -606,9 +614,8 @@ CrossSection::SubtractedFraction(const std::vector<TalysCurve> &talys,
       continue;
     }
     Bool_t cov_chan = kFALSE, cov_drop = kFALSE;
-    const Double_t keep = StripAverage(chan->axn, e_out, e_in, cov_chan);
-    const Double_t drop =
-        StripAverage(talys_sub[ms].axn, e_out, e_in, cov_drop);
+    const Double_t keep = StripAverage(*chan, e_out, e_in, cov_chan);
+    const Double_t drop = StripAverage(talys_sub[ms], e_out, e_in, cov_drop);
     if (!cov_chan || !cov_drop) {
       skipped++;
       continue;
@@ -665,20 +672,15 @@ Bool_t CrossSection::Strip(const CrossSectionChannel &ch,
   const Long64_t n_at = ReadCount(*cache_, Form("n_normed_r%d", reac), at_ok);
   pt.n_denom = Double_t(at_ok && n_at > 0 ? n_at : n_beam_);
 
-  // Strip entrance/exit energies: strip 0's energy, less each earlier strip's
-  // mean loss. e_eff from the first model; the others bound shape dependence.
-  Double_t e_lab = e_strip0_;
-  for (Int_t s = 0; s < reac; s++)
-    e_lab -= dE_[s];
-  pt.e_in = e_lab * cm_frac_;
-  pt.e_out = (e_lab - dE_[reac]) * cm_frac_;
+  // e_eff from the first model; the others bound shape dependence.
+  StripEnergies(reac, pt.e_in, pt.e_out);
   const Bool_t use_eff = Constants::cfg.CROSS_SECTION_CONFIG.EFFECTIVE_ENERGY;
-  pt.e_eff = use_eff ? EffectiveEnergy(talys.empty() ? nullptr : talys[0].axn,
+  pt.e_eff = use_eff ? EffectiveEnergy(talys.empty() ? nullptr : &talys[0],
                                        pt.e_out, pt.e_in)
                      : 0.5 * (pt.e_in + pt.e_out);
   pt.e_eff_lo = pt.e_eff_hi = pt.e_eff;
   for (Int_t m = 1; use_eff && m < Int_t(talys.size()); m++) {
-    const Double_t e = EffectiveEnergy(talys[m].axn, pt.e_out, pt.e_in);
+    const Double_t e = EffectiveEnergy(&talys[m], pt.e_out, pt.e_in);
     pt.e_eff_lo = TMath::Min(pt.e_eff_lo, e);
     pt.e_eff_hi = TMath::Max(pt.e_eff_hi, e);
   }
@@ -697,6 +699,7 @@ Bool_t CrossSection::Strip(const CrossSectionChannel &ch,
   // Geometric = in-region / enclosed fraction; attributed = 3-sigma fit share.
   // Disagreement = region systematic; geometric runs away over beam tail.
   const Double_t n_raw = CountInCut(h, cut, 1.0);
+  pt.n_tag = n_raw;
   // Remove the TALYS-predicted branching fraction from the tagged count.
   TString sub_range;
   pt.sub_frac = SubtractedFraction(sub_keep, sub_drop, pt.e_out, pt.e_in,
@@ -812,6 +815,250 @@ Bool_t CrossSection::Strip(const CrossSectionChannel &ch,
             << std::endl;
   delete cut;
   return kTRUE;
+}
+
+// Strip 0's energy, less each earlier strip's mean loss.
+void CrossSection::StripEnergies(Int_t reac, Double_t &e_in,
+                                 Double_t &e_out) const {
+  Double_t e_lab = e_strip0_;
+  for (Int_t s = 0; s < reac; s++)
+    e_lab -= dE_[s];
+  e_in = e_lab * cm_frac_;
+  e_out = (e_lab - dE_[reac]) * cm_frac_;
+}
+
+Bool_t CrossSection::ControlStrip(const CrossSectionChannel &ch,
+                                  const std::vector<TalysCurve> &sub_keep,
+                                  const std::vector<TalysCurve> &sub_drop,
+                                  Int_t reac, ControlPoint &cp) {
+  const TString region = "region_" + ch.name;
+  TH2F *h = static_cast<TH2F *>(cache_->Get(Form("scatter_r%d", reac)));
+  TCutG *cut = RegionCutStore::Load(region, reac);
+  if (!h || !cut) {
+    std::cout << Form("   %2d    no %s", reac,
+                      h ? "region cut" : "scatter in the cache")
+              << std::endl;
+    delete cut;
+    return kFALSE;
+  }
+  cp.reac = reac;
+  cp.n_tag = CountInCut(h, cut, 1.0);
+  delete cut;
+  Bool_t at_ok = kTRUE;
+  const Long64_t n_at = ReadCount(*cache_, Form("n_normed_r%d", reac), at_ok);
+  cp.n_denom = Double_t(at_ok && n_at > 0 ? n_at : n_beam_);
+  StripEnergies(reac, cp.e_in, cp.e_out);
+  cp.keep_avg.clear();
+  cp.drop_avg.clear();
+  for (Int_t m = 0; m < Int_t(sub_drop.size()); m++) {
+    const TalysCurve *keep_curve = nullptr;
+    for (Int_t k = 0; k < Int_t(sub_keep.size()); k++)
+      if (sub_keep[k].label == sub_drop[m].label) {
+        keep_curve = &sub_keep[k];
+        break;
+      }
+    Bool_t drop_covered = kFALSE;
+    const Double_t drop =
+        StripAverage(sub_drop[m], cp.e_out, cp.e_in, drop_covered);
+    if (!keep_curve || !drop_covered)
+      continue;
+    // The kept exit's curve starts at its threshold, so below it the average
+    // is zero, not uncovered: that zero is what makes the strip a control.
+    Bool_t keep_covered = kFALSE;
+    const Double_t keep =
+        StripAverage(*keep_curve, cp.e_out, cp.e_in, keep_covered);
+    cp.keep_avg.push_back(keep);
+    cp.drop_avg.push_back(drop);
+  }
+  return kTRUE;
+}
+
+static Double_t MeanOf(const std::vector<Double_t> &values) {
+  if (values.empty())
+    return 0.0;
+  Double_t sum = 0.0;
+  for (Int_t i = 0; i < Int_t(values.size()); i++)
+    sum += values[i];
+  return sum / Double_t(values.size());
+}
+
+// Currie (1968), alpha = beta = 5%, paired blank.
+static void PrintCurrieRow(Int_t reac, const TString &reading, Double_t n_tag,
+                           Double_t background) {
+  const Double_t critical = 2.33 * std::sqrt(background);
+  const Double_t detection_limit = 2.71 + 4.65 * std::sqrt(background);
+  const Double_t net = n_tag - background;
+  std::cout << Form("   %2d   %-15s %6.0f  %7.2f  %6.2f  %6.2f  %8.1f   %-8s   "
+                    "%s",
+                    reac, reading.Data(), n_tag, background, critical,
+                    detection_limit, net, net > critical ? "yes" : "NO",
+                    net >= detection_limit ? "yes" : "no")
+            << std::endl;
+}
+
+void CrossSection::ReportControls(
+    const ChannelResult &r, const std::vector<TalysCurve> &sub_drop) const {
+  if (r.controls.empty())
+    return;
+  const CrossSectionChannel &ch = *r.ch;
+  // Tags per incident beam ion per mb of cross section.
+  const Double_t tags_per_mb = areal_ * kCm2PerMb;
+
+  std::cout << std::endl;
+  std::cout << "  control strips: where TALYS gives " << Label(ch)
+            << " no cross section, no tag can be it; each strip's tags are "
+               "set against what TALYS gives "
+            << SubtractedLabel(ch) << " there (the mean over "
+            << sub_drop.size() << " subtraction model(s))" << std::endl;
+  std::cout << "  strip   E_cm range [MeV]   N_tag    N_beam     apparent "
+               "sigma [mb]      subtracted exits [mb]   expected tags   "
+               "tags / expected"
+            << std::endl;
+  Double_t tag_sum = 0.0, expected_sum = 0.0, beam_sum = 0.0;
+  Double_t worst_per_ion = 0.0;
+  Int_t worst_reac = -1;
+  Int_t n_clean = 0;
+  for (Int_t i = 0; i < Int_t(r.controls.size()); i++) {
+    const ControlPoint &cp = r.controls[i];
+    const Double_t norm = cp.n_denom * tags_per_mb;
+    const Double_t drop_mean = MeanOf(cp.drop_avg);
+    const Double_t expected = drop_mean * norm;
+    Double_t keep_max = 0.0;
+    for (Int_t m = 0; m < Int_t(cp.keep_avg.size()); m++)
+      keep_max = TMath::Max(keep_max, cp.keep_avg[m]);
+    Double_t below = 0.0, above = 0.0;
+    PoissonInterval(cp.n_tag, below, above);
+    TString ratio = "no prediction";
+    if (expected > 0.0)
+      ratio = Form("%.3f +%.3f -%.3f", cp.n_tag / expected, above / expected,
+                   below / expected);
+    std::cout << Form("   %2d    [%5.2f, %5.2f]   %6.0f %9.0f   %8.4f +%.4f "
+                      "-%.4f   %10.3f   %13.2f   %s",
+                      cp.reac, cp.e_in, cp.e_out, cp.n_tag, cp.n_denom,
+                      cp.n_tag / norm, above / norm, below / norm, drop_mean,
+                      expected, ratio.Data())
+              << std::endl;
+    if (cp.drop_avg.empty()) {
+      std::cout << "         no subtraction model covers this strip; left out "
+                   "of the pooled rate"
+                << std::endl;
+      continue;
+    }
+    if (keep_max > 0.0) {
+      std::cout << Form("         not wholly below threshold: TALYS gives %s "
+                        "up to %.3g mb averaged over the strip; left out of "
+                        "the pooled rate",
+                        Label(ch).Data(), keep_max)
+                << std::endl;
+      continue;
+    }
+    tag_sum += cp.n_tag;
+    expected_sum += expected;
+    beam_sum += cp.n_denom;
+    n_clean++;
+    if (cp.n_tag / cp.n_denom > worst_per_ion) {
+      worst_per_ion = cp.n_tag / cp.n_denom;
+      worst_reac = cp.reac;
+    }
+  }
+  if (n_clean == 0 || !(expected_sum > 0.0)) {
+    std::cout << "  no control strip is both wholly below threshold and "
+                 "covered by a subtraction model: no pooled rate"
+              << std::endl;
+    return;
+  }
+
+  Double_t below = 0.0, above = 0.0;
+  PoissonInterval(tag_sum, below, above);
+  const Double_t rate = tag_sum / expected_sum;
+  const Double_t rate_lo = (tag_sum - below) / expected_sum;
+  const Double_t rate_hi = (tag_sum + above) / expected_sum;
+  const Double_t flat_per_ion = tag_sum / beam_sum;
+  std::cout << Form("  pooled over %d control strip(s): %.0f tags against "
+                    "%.2f expected, so %s passes the selection at %.3f "
+                    "(%.3f..%.3f, 68%%) of its TALYS rate, an upper bound if "
+                    "any control tag is something else",
+                    n_clean, tag_sum, expected_sum, SubtractedLabel(ch).Data(),
+                    rate, rate_lo, rate_hi)
+            << std::endl;
+  std::cout << Form("  read instead as a background flat in energy: %.3g "
+                    "tags per incident beam ion",
+                    flat_per_ion)
+            << std::endl;
+  if (worst_reac >= 0)
+    std::cout << Form("  the worst single control strip, %d: %.3g tags per "
+                      "incident beam ion",
+                      worst_reac, worst_per_ion)
+              << std::endl;
+
+  std::cout << std::endl;
+  std::cout << "  measured strips, sigma [mb]: nominal (TALYS share f_r of "
+               "the tags removed); with f_r scaled by 0.5 and 1.5; and with "
+               "B_exits = rate x TALYS's subtracted exits x N_beam x n l "
+               "removed instead (range from the rate's interval)"
+            << std::endl;
+  std::cout << "  strip  N_tag    f_r    nominal   x0.5 f_r   x1.5 f_r   "
+               "B_exits   control-subtracted (range)"
+            << std::endl;
+  std::vector<Double_t> b_exits_at(r.points.size(), 0.0);
+  TString excluded;
+  for (Int_t i = 0; i < Int_t(r.points.size()); i++) {
+    const Point &pt = r.points[i];
+    const Double_t norm = pt.n_denom * tags_per_mb;
+    std::vector<Double_t> drop_avg;
+    for (Int_t m = 0; m < Int_t(sub_drop.size()); m++) {
+      Bool_t covered = kFALSE;
+      const Double_t drop =
+          StripAverage(sub_drop[m], pt.e_out, pt.e_in, covered);
+      if (covered)
+        drop_avg.push_back(drop);
+    }
+    const Double_t drop_mean = MeanOf(drop_avg);
+    const Double_t half = pt.n_tag * (1.0 - 0.5 * pt.sub_frac) / norm;
+    const Double_t one_half = pt.n_tag * (1.0 - 1.5 * pt.sub_frac) / norm;
+    const Double_t b_exits = rate * drop_mean * norm;
+    const Double_t control = (pt.n_tag - b_exits) / norm;
+    const Double_t control_hi = (pt.n_tag - rate_lo * drop_mean * norm) / norm;
+    const Double_t control_lo = (pt.n_tag - rate_hi * drop_mean * norm) / norm;
+    b_exits_at[i] = b_exits;
+    if (b_exits > pt.n_tag)
+      excluded += Form(" %d", pt.reac);
+    std::cout << Form("   %2d  %6.0f   %5.3f   %7.3f   %+6.1f%%    %+6.1f%%  "
+                      "%8.2f   %7.3f (%.3f..%.3f) %+6.1f%%",
+                      pt.reac, pt.n_tag, pt.sub_frac, pt.sigma,
+                      pt.sigma > 0.0 ? 100.0 * (half / pt.sigma - 1.0) : 0.0,
+                      pt.sigma > 0.0 ? 100.0 * (one_half / pt.sigma - 1.0)
+                                     : 0.0,
+                      b_exits, control, control_lo, control_hi,
+                      pt.sigma > 0.0 ? 100.0 * (control / pt.sigma - 1.0) : 0.0)
+              << std::endl;
+  }
+  if (excluded.Length())
+    std::cout << "  reading every control tag as " << SubtractedLabel(ch)
+              << " predicts more tags than were observed at strip(s)"
+              << excluded << ": the data exclude that reading" << std::endl;
+
+  std::cout << std::endl;
+  std::cout << "  Currie (1968) detection test, alpha = beta = 5%, paired "
+               "blank: L_C = 2.33 sqrt(B), L_D = 2.71 + 4.65 sqrt(B); "
+               "detected when N_tag - B > L_C, at or above the detection "
+               "limit when N_tag - B >= L_D. B for each reading of the "
+               "control tags: flat per incident ion pooled over the control "
+               "strips, flat per ion from the worst single control strip, or "
+               "the subtracted exits (B_exits above)"
+            << std::endl;
+  std::cout << "  strip  reading          N_tag        B     L_C     L_D   "
+               "N_tag-B   detected   >= L_D"
+            << std::endl;
+  const TString worst_label = Form("strip %d flat", worst_reac);
+  for (Int_t i = 0; i < Int_t(r.points.size()); i++) {
+    const Point &pt = r.points[i];
+    PrintCurrieRow(pt.reac, "pooled flat", pt.n_tag, flat_per_ion * pt.n_denom);
+    if (worst_reac >= 0)
+      PrintCurrieRow(pt.reac, worst_label, pt.n_tag,
+                     worst_per_ion * pt.n_denom);
+    PrintCurrieRow(pt.reac, "exits", pt.n_tag, b_exits_at[i]);
+  }
 }
 
 /// Against the published values. A published table is a list of strips, so
@@ -1656,6 +1903,22 @@ Bool_t CrossSection::RunChannel(const CrossSectionChannel &ch,
     std::cerr << "cross-section: channel " << ch.name
               << ": no strip produced a cross section" << std::endl;
     return kFALSE;
+  }
+  if (X.CONTROL_STRIP_MAX > X.XS_STRIP_MAX) {
+    const Int_t last_tagged =
+        Constants::cfg.STRIP_SUM_SCATTER_CONFIG.REACTION_STRIP_MAX;
+    if (X.CONTROL_STRIP_MAX > last_tagged)
+      std::cout << Form("  control strips past %d are not tagged by the fill "
+                        "(REACTION_STRIP_MAX) and are skipped",
+                        last_tagged)
+                << std::endl;
+    const Int_t last_control = TMath::Min(X.CONTROL_STRIP_MAX, last_tagged);
+    for (Int_t reac = X.XS_STRIP_MAX + 1; reac <= last_control; reac++) {
+      ControlPoint cp;
+      if (ControlStrip(ch, sub_keep, sub_drop, reac, cp))
+        out.controls.push_back(cp);
+    }
+    ReportControls(out, sub_drop);
   }
   CompareReference(out);
   std::vector<const ChannelResult *> one(1, &out);
