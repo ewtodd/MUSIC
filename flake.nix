@@ -274,12 +274,14 @@
       in
       {
         devShells = {
+          "36Ar" = mkDatasetShell "36Ar";
           "87Rb" = mkDatasetShell "87Rb";
           "37Cl" = mkDatasetShell "37Cl";
           default = mkDatasetShell "37Cl";
         };
 
         packages = {
+          "36Ar" = mkPackage "36Ar";
           "87Rb" = mkPackage "87Rb";
           "37Cl" = mkPackage "37Cl";
           default = mkPackage "37Cl";
