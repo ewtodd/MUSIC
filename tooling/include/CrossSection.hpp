@@ -137,7 +137,9 @@ private:
     std::vector<Point> points;
     std::vector<ControlPoint> controls;
   };
-  /// Fit components, with kept exits before subtracted exits.
+  /// Fit components, with kept exits before subtracted exits. Only the kept
+  /// exits (the first `n_keep`) are fitted: the points already have the
+  /// subtracted exits removed, so those are carried for the figure only.
   struct FitComponents {
     std::vector<TGraph *> graph;
     std::vector<TString> label;
@@ -145,18 +147,13 @@ private:
     Int_t n_keep = 0;
     Int_t Size() const { return Int_t(graph.size()); }
   };
-  /// The per-exit scale fit, post-pinning: the scales and their errors,
-  /// the free and pinned exit indices, the covariance of the free scales,
-  /// the chi2, and `nf`, the number of free scales. The `_raw` fields are
-  /// the first pass, before any scale is pinned at 0.
+  /// The per-exit scale fit, post-pinning: the scales and their errors
+  /// (0 for subtracted exits, which are not fitted), the free and pinned
+  /// exit indices, the covariance of the free scales, the chi2, and `nf`,
+  /// the number of free scales.
   struct ScaleFit {
     std::vector<Double_t> scale;
     std::vector<Double_t> scale_err;
-    std::vector<Double_t> scale_raw;
-    std::vector<Double_t> scale_raw_err;
-    /// The largest |correlation| between two scales of the first pass, with
-    /// its sign; 0 with fewer than two free scales.
-    Double_t rho_raw = 0.0;
     std::vector<Int_t> free_idx;
     std::vector<Int_t> pinned;
     TMatrixD cov;
@@ -235,14 +232,10 @@ private:
   // reason printed) when it has none of the channel's exits.
   Bool_t CollectFitComponents(const ChannelResult &r, Int_t m,
                               FitComponents &comp) const;
-  // The weighted least-squares scale per exit, exits that go negative
-  // Negative scales are pinned at zero; point_scale fits pre-subtraction data.
+  // The weighted least-squares scale per kept exit; negative scales are
+  // pinned at zero. Subtracted exits are not fitted.
   void FitExitScales(const ChannelResult &r, const FitComponents &comp,
-                     ScaleFit &fs,
-                     const std::vector<Double_t> *point_scale = nullptr) const;
-  // Compare subtracted-exit scales before and after correction.
-  void PrintSubtractionCheck(const ChannelResult &r, const FitComponents &comp,
-                             const ScaleFit &fs) const;
+                     ScaleFit &fs) const;
   // The "scaled to this work's points" block: the per-exit lines, the
   // free-scale correlations, chi2, and the pull table header.
   void PrintScaleFit(const CrossSectionChannel &ch, Int_t m,

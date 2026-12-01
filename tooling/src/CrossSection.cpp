@@ -1270,7 +1270,7 @@ Bool_t CrossSection::CollectFitComponents(const ChannelResult &r, Int_t m,
     comp.tag.push_back(ch.talys_exits[k]);
   }
   comp.n_keep = comp.Size();
-  // Include subtracted exits as free fit components.
+  // Subtracted exits are drawn, not fitted: the points have them removed.
   for (Int_t k = 0; k < Int_t(ch.subtract_exits.size()); k++) {
     Int_t z = 0, a = 0;
     ExitResidue(ch.subtract_exits[k], X.BEAM_Z, X.BEAM_A, z, a);
@@ -1291,41 +1291,40 @@ Bool_t CrossSection::CollectFitComponents(const ChannelResult &r, Int_t m,
   return kTRUE;
 }
 
-void CrossSection::FitExitScales(
-    const ChannelResult &r, const FitComponents &comp, ScaleFit &fs,
-    const std::vector<Double_t> *point_scale) const {
+void CrossSection::FitExitScales(const ChannelResult &r,
+                                 const FitComponents &comp,
+                                 ScaleFit &fs) const {
   const Int_t nc = comp.Size();
   const Int_t np = Int_t(r.points.size());
 
-  // Weighted linear least squares for the scales, dropping exits that are
-  // zero at every point (their scale is undetermined).
-  for (Int_t k = 0; k < nc; k++) {
+  // Weighted linear least squares for the kept exits' scales, dropping exits
+  // that are zero at every point (their scale is undetermined). Subtracted
+  // exits stay at 0: the points already have them removed.
+  for (Int_t k = 0; k < comp.n_keep; k++) {
     Bool_t any = kFALSE;
     for (Int_t i = 0; i < np && !any; i++)
       any = Interpolated(comp.graph[k], r.points[i].e_eff) > 0.0;
     if (any)
       fs.free_idx.push_back(k);
   }
-  fs.scale.assign(nc, 1.0);
+  fs.scale.assign(nc, 0.0);
   fs.scale_err.assign(nc, 0.0);
-  fs.scale_raw.assign(nc, 1.0);
-  fs.scale_raw_err.assign(nc, 0.0);
+  for (Int_t k = 0; k < comp.n_keep; k++)
+    fs.scale[k] = 1.0;
   Int_t nf = Int_t(fs.free_idx.size());
   fs.cov.ResizeTo(nf, nf);
-  Bool_t first_pass = kTRUE;
   while (nf > 0 && np >= nf) {
     TMatrixD mat(nf, nf);
     TVectorD rhs(nf);
     for (Int_t i = 0; i < np; i++) {
       const Point &pt = r.points[i];
-      const Double_t k = point_scale ? (*point_scale)[i] : 1.0;
-      const Double_t err = k * 0.5 * (pt.ErrLo() + pt.ErrHi());
+      const Double_t err = 0.5 * (pt.ErrLo() + pt.ErrHi());
       if (!(err > 0.0))
         continue;
       const Double_t w = 1.0 / (err * err);
       for (Int_t a = 0; a < nf; a++) {
         const Double_t ca = Interpolated(comp.graph[fs.free_idx[a]], pt.e_eff);
-        rhs[a] += w * ca * k * pt.sigma;
+        rhs[a] += w * ca * pt.sigma;
         for (Int_t b = 0; b < nf; b++)
           mat[a][b] +=
               w * ca * Interpolated(comp.graph[fs.free_idx[b]], pt.e_eff);
@@ -1335,23 +1334,6 @@ void CrossSection::FitExitScales(
     fs.cov = mat;
     fs.cov.Invert();
     const TVectorD sol = fs.cov * rhs;
-    // Preserve the raw solution before nonnegative pinning, with how
-    // degenerate it is: pinning removes the scale it would correlate with.
-    if (first_pass) {
-      for (Int_t a = 0; a < nf; a++) {
-        fs.scale_raw[fs.free_idx[a]] = sol[a];
-        fs.scale_raw_err[fs.free_idx[a]] =
-            std::sqrt(TMath::Max(0.0, fs.cov[a][a]));
-        for (Int_t b = a + 1; b < nf; b++)
-          if (fs.cov[a][a] > 0.0 && fs.cov[b][b] > 0.0) {
-            const Double_t c =
-                fs.cov[a][b] / std::sqrt(fs.cov[a][a] * fs.cov[b][b]);
-            if (std::fabs(c) > std::fabs(fs.rho_raw))
-              fs.rho_raw = c;
-          }
-      }
-      first_pass = kFALSE;
-    }
     Int_t worst = -1;
     for (Int_t a = 0; a < nf; a++)
       if (sol[a] < 0.0 && (worst < 0 || sol[a] < sol[worst]))
@@ -1372,24 +1354,22 @@ void CrossSection::FitExitScales(
   fs.nf = nf;
   for (Int_t i = 0; i < np; i++) {
     const Point &pt = r.points[i];
-    const Double_t k = point_scale ? (*point_scale)[i] : 1.0;
-    const Double_t err = k * 0.5 * (pt.ErrLo() + pt.ErrHi());
+    const Double_t err = 0.5 * (pt.ErrLo() + pt.ErrHi());
     Double_t f = 0.0;
     for (Int_t c = 0; c < nc; c++)
       f += fs.scale[c] * Interpolated(comp.graph[c], pt.e_eff);
     if (err > 0.0)
-      fs.chi2 += std::pow((k * pt.sigma - f) / err, 2);
+      fs.chi2 += std::pow((pt.sigma - f) / err, 2);
   }
 }
 
 void CrossSection::PrintScaleFit(const CrossSectionChannel &ch, Int_t m,
                                  const FitComponents &comp, const ScaleFit &fs,
                                  Int_t np) const {
-  const Int_t nc = comp.Size();
   std::cout << std::endl
             << "  " << ch.name << " " << Label(ch) << ": " << talys_labels_[m]
             << " scaled to this work's points" << std::endl;
-  for (Int_t k = 0; k < nc; k++) {
+  for (Int_t k = 0; k < comp.n_keep; k++) {
     const Bool_t is_pinned =
         std::find(fs.pinned.begin(), fs.pinned.end(), k) != fs.pinned.end();
     std::cout << Form("    %-26s scale %.4f +- %.4f%s", comp.label[k].Data(),
@@ -1410,80 +1390,6 @@ void CrossSection::PrintScaleFit(const CrossSectionChannel &ch, Int_t m,
   std::cout << Form("    chi2 %.2f for %d points, %d free scale(s)", fs.chi2,
                     np, fs.nf)
             << std::endl;
-}
-
-/// Compare the subtracted-exit fit before and after correction.
-void CrossSection::PrintSubtractionCheck(const ChannelResult &r,
-                                         const FitComponents &comp,
-                                         const ScaleFit &fs) const {
-  if (comp.n_keep >= comp.Size())
-    return;
-  const Int_t np = Int_t(r.points.size());
-  // Undo the correction for the comparison fit.
-  std::vector<Double_t> undo(np, 1.0);
-  Bool_t have_undo = kTRUE;
-  for (Int_t i = 0; i < np; i++) {
-    const Double_t keep = 1.0 - r.points[i].sub_frac;
-    if (!(keep > 0.0)) {
-      have_undo = kFALSE;
-      break;
-    }
-    undo[i] = 1.0 / keep;
-  }
-  ScaleFit before;
-  if (have_undo)
-    FitExitScales(r, comp, before, &undo);
-
-  std::cout << "    subtraction check: the subtracted exits' scales with the "
-               "points as measured and as corrected"
-            << std::endl;
-  for (Int_t k = comp.n_keep; k < comp.Size(); k++) {
-    const Double_t after = fs.scale_raw[k], after_e = fs.scale_raw_err[k];
-    if (!have_undo) {
-      std::cout << Form("      %-26s after %.3f +- %.3f", comp.label[k].Data(),
-                        after, after_e)
-                << std::endl;
-      continue;
-    }
-    // The expected change is the kept-channel scale.
-    const Double_t raw = before.scale_raw[k];
-    const Double_t expected = comp.n_keep > 0 ? -before.scale_raw[0] : -1.0;
-    std::cout << Form("      %-26s before %.3f, after %.3f (+- %.3f): moved "
-                      "%+.3f, expected %+.3f",
-                      comp.label[k].Data(), raw, after, after_e, after - raw,
-                      expected)
-              << std::endl;
-  }
-  // Report whether the component fit is informative. The correlation is the
-  // unpinned fit's: once a scale is pinned there is none left to compare.
-  const Double_t rho = fs.rho_raw;
-  const Double_t chi2_ndf =
-      np > fs.nf ? fs.chi2 / Double_t(np - fs.nf) : fs.chi2;
-  const Bool_t degenerate = std::fabs(rho) > 0.9;
-  const Bool_t poor_fit = chi2_ndf > 5.0;
-  if (degenerate || poor_fit)
-    std::cout << Form("      the scale is not a usable check here: %s%s%s. A "
-                      "component this close to the channel's own absorbs the "
-                      "shape mismatch rather than its own yield, so its value "
-                      "says nothing about how much %s is left. The "
-                      "subtraction rests on the TALYS branching, and its "
-                      "uncertainty is the model spread already in the "
-                      "systematic.",
-                      degenerate
-                          ? Form("the two scales are %.2f correlated", rho)
-                          : "",
-                      degenerate && poor_fit ? " and " : "",
-                      poor_fit ? Form("chi2/ndf is %.1f, so the model does not "
-                                      "describe the shape",
-                                      chi2_ndf)
-                               : "",
-                      SubtractedLabel(*r.ch).Data())
-              << std::endl;
-  else
-    std::cout << Form("      chi2/ndf %.1f and correlation %.2f, so the move "
-                      "is meaningful",
-                      chi2_ndf, rho)
-              << std::endl;
 }
 
 Bool_t CrossSection::BuildScaledCurves(const ChannelResult &r,
@@ -1604,10 +1510,15 @@ void CrossSection::FitLegendWidthPx(const ScaleFit &fs,
                                     const TString &model_label,
                                     Bool_t has_published, TString &scale_text,
                                     Double_t &legend_width_px) const {
+  // The fitted scales only: subtracted exits are not fitted. A lone kept exit
+  // needs no subscript naming it.
   scale_text = "#times";
-  for (Int_t k = 0; k < comp.Size(); k++)
-    scale_text +=
-        Form("%s %.2f_{%s}", k ? " &" : "", fs.scale[k], comp.tag[k].Data());
+  if (comp.n_keep == 1)
+    scale_text += Form(" %.2f", fs.scale[0]);
+  else
+    for (Int_t k = 0; k < comp.n_keep; k++)
+      scale_text +=
+          Form("%s %.2f_{%s}", k ? " &" : "", fs.scale[k], comp.tag[k].Data());
   std::vector<TString> legend_labels;
   legend_labels.push_back("Present Work");
   if (has_published)
@@ -1761,7 +1672,6 @@ void CrossSection::DrawFit(const ChannelResult &r, const TString &name) const {
   ScaleFit fs;
   FitExitScales(r, comp, fs);
   PrintScaleFit(ch, m, comp, fs, np);
-  PrintSubtractionCheck(r, comp, fs);
   std::cout << "    strip   E_cm,eff   this work [mb]   scaled model [mb]   "
                "pull"
             << std::endl;
