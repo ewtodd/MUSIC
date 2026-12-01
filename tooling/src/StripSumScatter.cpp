@@ -158,6 +158,14 @@ TagThresholds StripSumScatter::NominalThresholds() {
   return T;
 }
 
+// The variation step of a threshold at nsigma: CUT_VARIATION_FRACTION of the
+// threshold itself, or with the fraction off, the flat NSIGMA_STEP.
+static Double_t VariationStep(const StripSumScatterConfig &C, Double_t nsigma) {
+  if (C.CUT_VARIATION_FRACTION > 0.0)
+    return C.CUT_VARIATION_FRACTION * TMath::Abs(nsigma);
+  return C.CUT_VARIATION_NSIGMA_STEP;
+}
+
 std::vector<std::pair<TString, TagThresholds>>
 StripSumScatter::ThresholdVariants() {
   const StripSumScatterConfig &C = Constants::cfg.STRIP_SUM_SCATTER_CONFIG;
@@ -165,13 +173,8 @@ StripSumScatter::ThresholdVariants() {
   if (!C.CUT_VARIATION)
     return out;
   const TagThresholds nom = NominalThresholds();
-  // The step: a fraction f of the threshold itself (n sigma by f n sigma),
-  // or with f off, the flat NSIGMA_STEP.
-  const Double_t f = C.CUT_VARIATION_FRACTION;
-  const Bool_t fractional = f > 0.0;
-  auto step = [&](Double_t n) {
-    return fractional ? f * TMath::Abs(n) : C.CUT_VARIATION_NSIGMA_STEP;
-  };
+  const Double_t fraction = C.CUT_VARIATION_FRACTION;
+  const Bool_t fractional = fraction > 0.0;
   // One threshold at a time, up and down; only the conditions that are on.
   // The sign convention is the threshold's own: "+" is the larger value.
   struct Var {
@@ -186,40 +189,44 @@ StripSumScatter::ThresholdVariants() {
       // The beam selection: the event-level cuts every count and denominator
       // pass through.
       {"gate", &TagThresholds::gate_nsigma, nom.gate_nsigma > 0.0,
-       step(nom.gate_nsigma), kFALSE},
+       VariationStep(C, nom.gate_nsigma), kFALSE},
       {"pileup", &TagThresholds::pileup_nsigma, nom.pileup_nsigma > 0.0,
-       step(nom.pileup_nsigma), kFALSE},
+       VariationStep(C, nom.pileup_nsigma), kFALSE},
       {"noise", &TagThresholds::noise_nsigma, nom.noise_nsigma > 0.0,
-       step(nom.noise_nsigma), kFALSE},
+       VariationStep(C, nom.noise_nsigma), kFALSE},
       {"upstream", &TagThresholds::upstream_nsigma, nom.require_upstream,
-       step(nom.upstream_nsigma), kFALSE},
-      {"jump", &TagThresholds::jump_nsigma, kTRUE, step(nom.jump_nsigma),
-       kFALSE},
+       VariationStep(C, nom.upstream_nsigma), kFALSE},
+      {"jump", &TagThresholds::jump_nsigma, kTRUE,
+       VariationStep(C, nom.jump_nsigma), kFALSE},
       {"smooth", &TagThresholds::smooth_nsigma, nom.smooth_nsigma > 0.0,
-       step(nom.smooth_nsigma), kFALSE},
+       VariationStep(C, nom.smooth_nsigma), kFALSE},
       {"tailrise", &TagThresholds::tail_rise_nsigma,
        nom.tail_rise_nsigma > 0.0 && nom.tail_fall_from_strip > 0,
-       step(nom.tail_rise_nsigma), kFALSE},
+       VariationStep(C, nom.tail_rise_nsigma), kFALSE},
       {"return", &TagThresholds::tail_return_nsigma,
-       nom.tail_rerise_nsigma > 0.0, step(nom.tail_return_nsigma), kFALSE},
+       nom.tail_rerise_nsigma > 0.0, VariationStep(C, nom.tail_return_nsigma),
+       kFALSE},
       {"rerise", &TagThresholds::tail_rerise_nsigma,
-       nom.tail_rerise_nsigma > 0.0, step(nom.tail_rerise_nsigma), kFALSE},
+       nom.tail_rerise_nsigma > 0.0, VariationStep(C, nom.tail_rerise_nsigma),
+       kFALSE},
       {"post", &TagThresholds::post_above_nsigma,
        nom.post_above_nsigma > 0.0 && nom.post_above_strips > 0,
-       step(nom.post_above_nsigma), kFALSE},
+       VariationStep(C, nom.post_above_nsigma), kFALSE},
       // The end strip is always tested; its threshold, mean - n sigma, is
       // meaningful for any n, so the shift is never skipped.
       {"end", &TagThresholds::end_strip_nsigma, kTRUE,
-       step(nom.end_strip_nsigma), kTRUE},
+       VariationStep(C, nom.end_strip_nsigma), kTRUE},
       // The crossing strip, an integer, is a geometric choice rather than a
       // threshold in sigma: with the fractional step it is not varied; with
       // the flat step it moves by one (never down to off).
       {"cross", &TagThresholds::cross_min_strip, cross_on && !fractional, 1.0,
        kFALSE},
       {"cliff", &TagThresholds::cliff_max, nom.cliff_max > 0.0,
-       fractional ? f * nom.cliff_max : C.CUT_VARIATION_CLIFF_STEP, kFALSE},
+       fractional ? fraction * nom.cliff_max : C.CUT_VARIATION_CLIFF_STEP,
+       kFALSE},
   };
-  for (size_t v = 0; v < sizeof(vars) / sizeof(vars[0]); v++) {
+  const Int_t nVars = Int_t(sizeof(vars) / sizeof(vars[0]));
+  for (Int_t v = 0; v < nVars; v++) {
     if (!vars[v].on || !(vars[v].step > 0.0))
       continue;
     for (Int_t dir = +1; dir >= -1; dir -= 2) {
@@ -234,18 +241,20 @@ StripSumScatter::ThresholdVariants() {
     }
   }
   // Joint trials: every varied threshold scaled at once, each by its own
-  // 1 + f g. A draw is made for every listed condition, varied or not, so
-  // the sequence is the same whichever are on; the seed is fixed.
+  // 1 + fraction * gaussian. A draw is made for every listed condition,
+  // varied or not, so the sequence is the same whichever are on; the seed is
+  // fixed.
   if (fractional && C.CUT_VARIATION_TRIALS > 0) {
     TRandom3 rng(20261130);
     for (Int_t k = 0; k < C.CUT_VARIATION_TRIALS; k++) {
       TagThresholds T = nom;
-      for (size_t v = 0; v < sizeof(vars) / sizeof(vars[0]); v++) {
-        const Double_t g = rng.Gaus();
+      for (Int_t v = 0; v < nVars; v++) {
+        const Double_t gaussian = rng.Gaus();
         // The crossing strip is not varied (its step is not fractional).
         if (!vars[v].on || vars[v].field == &TagThresholds::cross_min_strip)
           continue;
-        const Double_t scaled = nom.*(vars[v].field) * (1.0 + f * g);
+        const Double_t scaled =
+            nom.*(vars[v].field) * (1.0 + fraction * gaussian);
         // Never switch a condition off: keep it above 0 where 0 means off.
         if (vars[v].any_sign || scaled > 0.0)
           T.*(vars[v].field) = scaled;
@@ -3030,7 +3039,7 @@ static void ReportBeamDrift(const std::vector<TString> &labels,
       continue;
     Double_t w = 0.0, a2 = 0.0, b2 = 0.0, amax = 0.0, bmax = 0.0;
     TString arun, brun;
-    for (size_t i = 0; i < ok.size(); i++) {
+    for (Int_t i = 0; i < Int_t(ok.size()); i++) {
       if (!ok[i] || !(sigma[i][s] > 0.0))
         continue;
       const Double_t da = (mean[i][s] - mu0) / sg0;
@@ -3063,7 +3072,7 @@ static void ReportBeamDrift(const std::vector<TString> &labels,
   // the run's own absolute widths (beam units, so a fractional resolution),
   // averaged over strips and per strip: what the run's thresholds are built
   // from.
-  for (size_t i = 0; i < ok.size(); i++) {
+  for (Int_t i = 0; i < Int_t(ok.size()); i++) {
     if (!ok[i])
       continue;
     Double_t sa = 0.0, sb = 0.0, sw = 0.0;
